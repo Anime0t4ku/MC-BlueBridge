@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#if BB_LITE
+static void lite_profile_sanitize(bb_profile_t* profile);
+#endif
+
 static critical_section_t lock;
 static bb_runtime_state_t runtime_slots[BB_MAX_SLOTS];
 static uint8_t io_slot;
@@ -163,6 +167,9 @@ int bb_controller_slot(uint8_t controller) {
     return slot;
 }
 bool bb_multi_mode_set(bool enabled) {
+#if BB_LITE
+    if (enabled) return false;
+#endif
     critical_section_enter_blocking(&lock);
     if (config_state.multi_controller != enabled) {
         if (enabled) {
@@ -219,6 +226,9 @@ static void init_profile(bb_profile_t* profile, uint32_t id, uint16_t mister_ide
     profile->turbo_enabled = 0;
     profile->turbo_control_mode = 0;
     profile->turbo_control_button = 13;
+#if BB_LITE
+    lite_profile_sanitize(profile);
+#endif
 }
 
 static uint16_t allocate_mister_identity_locked(void) {
@@ -250,6 +260,26 @@ uint32_t bb_config_checksum(const bb_config_t* cfg) {
     }
     return h;
 }
+
+#if BB_LITE
+static void lite_profile_sanitize(bb_profile_t* p) {
+    p->invert_x = p->invert_y = p->invert_rx = p->invert_ry = 0;
+    p->deadzone_left = p->deadzone_right = p->trigger_deadzone = 0;
+    p->turbo_enabled = p->turbo_mask = p->turbo_rate_hz = 0;
+    p->turbo_modifier = p->turbo_control_mode = p->turbo_control_button = 0;
+    memset(p->macros, 0, sizeof(p->macros));
+    for (unsigned i = 0; i < BB_BUTTON_COUNT; ++i)
+        if (p->button_map[i] >= BB_OUTPUT_BUTTON_COUNT) p->button_map[i] = BB_MAP_DISABLED;
+}
+static void lite_config_sanitize(bb_config_t* cfg) {
+    cfg->output_mode = cfg->single_output_mode = BB_OUTPUT_MISTER;
+    cfg->multi_controller = 0;
+    memset(cfg->controller_output_overrides, 0, sizeof(cfg->controller_output_overrides));
+    for (unsigned i = 0; i < BB_MAX_CONTROLLERS; ++i)
+        for (unsigned j = 0; j < BB_MAX_PROFILES; ++j)
+            lite_profile_sanitize(&cfg->controllers[i].profiles[j]);
+}
+#endif
 
 void bb_state_init(void) {
     critical_section_init(&lock);
@@ -289,6 +319,9 @@ void bb_state_init(void) {
     live_ds4_right_click=config_state.ds4_right_click!=0;
     boot_touch_mouse=config_state.touch_mouse_enabled==1;
     boot_ds4_aim=config_state.ds4_aim;
+#if BB_LITE
+    lite_config_sanitize(&config_state);
+#endif
     boot_multi = config_state.multi_controller == 1;
     config_state.multi_controller = boot_multi;
     if (boot_multi) config_state.output_mode = BB_OUTPUT_MISTER;
@@ -506,6 +539,9 @@ void bb_active_profile_get(bb_profile_t* out) {
     if (config_state.controller_count && input_controller_index_locked() < config_state.controller_count) controller = &config_state.controllers[input_controller_index_locked()];
     if (controller && controller->profile_count && controller->active_profile < controller->profile_count) *out = controller->profiles[controller->active_profile];
     else init_profile(out, 0, 1, "Default");
+#if BB_LITE
+    lite_profile_sanitize(out);
+#endif
     critical_section_exit(&lock);
 }
 
@@ -567,6 +603,9 @@ uint8_t bb_output_mode_value(void) {
 void bb_config_set(const bb_config_t* cfg, bool persist) {
     critical_section_enter_blocking(&lock);
     config_state = *cfg;
+#if BB_LITE
+    lite_config_sanitize(&config_state);
+#endif
     recovery_output = false;
     live_output_mode = config_state.output_mode;
     live_ds4_right_click=config_state.ds4_right_click==1;
@@ -712,6 +751,9 @@ bool bb_profile_rename(uint8_t index, const char* name) {
 }
 
 bool bb_profile_set_mapping(uint8_t profile_index, uint8_t input, uint8_t output) {
+#if BB_LITE
+    if (output >= BB_OUTPUT_BUTTON_COUNT && output != BB_MAP_DISABLED) return false;
+#endif
     bool ok = false;
     critical_section_enter_blocking(&lock);
     if (input < BB_BUTTON_COUNT && output < BB_MAP_TARGET_COUNT && config_state.controller_count) {
@@ -727,6 +769,9 @@ bool bb_profile_set_mapping(uint8_t profile_index, uint8_t input, uint8_t output
 }
 
 bool bb_profile_set_tuning(uint8_t profile_index, uint8_t invert_x, uint8_t invert_y, uint8_t invert_rx, uint8_t invert_ry, uint8_t deadzone_left, uint8_t deadzone_right, uint8_t trigger_deadzone, uint8_t turbo_rate_hz, uint16_t turbo_mask) {
+#if BB_LITE
+    return false;
+#else
     bool ok = false;
     if (deadzone_left > 50 || deadzone_right > 50 || trigger_deadzone > 50 || turbo_rate_hz < 1 || turbo_rate_hz > 30) return false;
     critical_section_enter_blocking(&lock);
@@ -751,9 +796,13 @@ bool bb_profile_set_tuning(uint8_t profile_index, uint8_t invert_x, uint8_t inve
     }
     critical_section_exit(&lock);
     return ok;
+#endif
 }
 
 bool bb_profile_set_turbo_modifier(uint8_t profile_index, uint8_t modifier) {
+#if BB_LITE
+    return false;
+#else
     bool ok = false;
     if (modifier >= BB_BUTTON_COUNT) return false;
     critical_section_enter_blocking(&lock);
@@ -767,9 +816,13 @@ bool bb_profile_set_turbo_modifier(uint8_t profile_index, uint8_t modifier) {
     }
     critical_section_exit(&lock);
     return ok;
+#endif
 }
 
 bool bb_profile_set_macro(uint8_t profile_index, uint8_t macro_index, uint8_t enabled, const char* name, uint16_t output_mask) {
+#if BB_LITE
+    return false;
+#else
     bool ok = false;
     if (macro_index >= BB_MACRO_COUNT) return false;
     critical_section_enter_blocking(&lock);
@@ -795,9 +848,13 @@ bool bb_profile_set_macro(uint8_t profile_index, uint8_t macro_index, uint8_t en
     }
     critical_section_exit(&lock);
     return ok;
+#endif
 }
 
 bool bb_profile_set_turbo_control(uint8_t profile_index, uint8_t enabled, uint8_t mode, uint8_t button) {
+#if BB_LITE
+    return false;
+#else
     bool ok = false;
     if (mode > 2 || button >= BB_BUTTON_COUNT) return false;
     critical_section_enter_blocking(&lock);
@@ -814,6 +871,7 @@ bool bb_profile_set_turbo_control(uint8_t profile_index, uint8_t enabled, uint8_
     }
     critical_section_exit(&lock);
     return ok;
+#endif
 }
 
 bool bb_profile_set_separate_mapping(uint8_t profile_index) {
@@ -874,7 +932,7 @@ void bb_adapter_custom_name_get(char* out, size_t size) {
 
 void bb_adapter_name_get(char* out, size_t size) {
     bb_adapter_custom_name_get(out, size);
-    if (out && size && !out[0]) set_name(out, size, "", "MC BlueBridge adapter");
+    if (out && size && !out[0]) set_name(out, size, "", BLUEBRIDGE_PRODUCT " adapter");
 }
 
 bool bb_controller_rename(uint8_t index, const char* name) {
@@ -1191,7 +1249,11 @@ bool bb_config_import(const bb_config_t* cfg, uint32_t checksum) {
     value = *cfg;
     value.schema = BB_CONFIG_SCHEMA;
     if(cfg->schema<16)memset(value.controller_output_overrides,0,sizeof(value.controller_output_overrides));
+    #if !BB_LITE
     for(unsigned i=0;i<BB_MAX_CONTROLLERS;++i)if(value.controller_output_overrides[i]>BB_OUTPUT_LAST)return false;
+#else
+    lite_config_sanitize(&value);
+#endif
     if(cfg->schema<15)value.ds4_right_click=0;
     if(value.ds4_right_click>1)return false;
     if(cfg->schema<14){value.touch_mouse_enabled=0;value.ds4_aim=bb_ds4_aim_defaults();value.lightbar=bb_lightbar_defaults();}

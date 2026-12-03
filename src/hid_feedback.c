@@ -38,7 +38,9 @@ typedef struct {
 } bb_feedback_context_t;
 static bb_feedback_context_t feedback_slots[BB_MAX_SLOTS] = {
 {.device_gain=255,.enabled=true,.load_status=3},
+#if !BB_LITE
 {.device_gain=255,.enabled=true,.load_status=3}
+#endif
 };
 static uint8_t feedback_slot;
 void bb_feedback_select(uint8_t slot) { if (slot < BB_MAX_SLOTS) feedback_slot = slot; }

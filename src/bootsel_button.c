@@ -22,7 +22,13 @@ static void __no_inline_not_in_flash_func(sample_bootsel)(void* context) {
     ioqspi_hw->io[1].ctrl = (saved & ~IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS) |
         (GPIO_OVERRIDE_LOW << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB);
     for (volatile unsigned delay = 0; delay < 1000; ++delay) {}
-    bool pressed = (sio_hw->gpio_hi_in & SIO_GPIO_HI_IN_QSPI_CSN_BITS) == 0;
+#if PICO_RP2040
+    // RP2040 exposes the six QSPI pins as an undivided GPIO_HI register.
+    const uint32_t csn_mask = 1u << 1;
+#else
+    const uint32_t csn_mask = SIO_GPIO_HI_IN_QSPI_CSN_BITS;
+#endif
+    bool pressed = (sio_hw->gpio_hi_in & csn_mask) == 0;
     ioqspi_hw->io[1].ctrl = saved;
     *(bool*)context = pressed;
 }

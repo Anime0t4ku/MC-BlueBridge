@@ -6,10 +6,12 @@
 
 #define BB_CFG_MAGIC 0x42424733u
 #ifndef PICO_FLASH_SIZE_BYTES
-#define PICO_FLASH_SIZE_BYTES (4 * 1024 * 1024)
+#error "Board flash size must be provided by the Pico SDK"
 #endif
 #define BB_CFG_OFFSET (PICO_FLASH_SIZE_BYTES - (16 * FLASH_SECTOR_SIZE))
 #define BB_CFG_STORAGE_SIZE (4 * FLASH_SECTOR_SIZE)
+
+_Static_assert(sizeof(bb_config_t) + 16 <= BB_CFG_STORAGE_SIZE, "Configuration exceeds reserved flash storage");
 
 typedef struct __attribute__((packed)) {
     uint8_t enabled;

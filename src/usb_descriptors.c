@@ -23,6 +23,10 @@ static tusb_desc_device_t device_desc = {
 };
 
 uint8_t const* tud_descriptor_device_cb(void) {
+#if BB_LITE
+    device_desc.iManufacturer = 0;
+    device_desc.idProduct = (uint16_t)(0xB000u | (bb_current_mister_identity() & 0x0fffu));
+#else
     bb_output_mode_t mode = bb_output_mode();
     device_desc.bDeviceClass = TUSB_CLASS_MISC;
     device_desc.bDeviceSubClass = MISC_SUBCLASS_COMMON;
@@ -63,6 +67,7 @@ uint8_t const* tud_descriptor_device_cb(void) {
         device_desc.idProduct = 0x0092;
         device_desc.bcdDevice = 0x0210;
     }
+#endif
     return (uint8_t const*)&device_desc;
 }
 
@@ -70,6 +75,7 @@ static uint8_t const gamepad_report_desc[] = {
     TUD_HID_REPORT_DESC_GAMEPAD(HID_REPORT_ID(REPORT_ID_GAMEPAD))
 };
 
+#if !BB_LITE
 static uint8_t const generic_report_desc[] = {
     0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, REPORT_ID_GAMEPAD,
     0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01,
@@ -84,12 +90,15 @@ static uint8_t const generic_report_desc[] = {
     0x75, 0x08, 0x95, 0x02, 0x81, 0x02, 0xC0
 };
 
+#endif
+
 static uint8_t const pid_report_desc[] = {
 #include "pid_report_descriptor.h"
 };
 
 static uint8_t mister_report_desc[sizeof(gamepad_report_desc) + sizeof(pid_report_desc)];
 
+#if !BB_LITE
 static uint8_t const switch_report_desc[] = {
     0x05,0x01,0x09,0x05,0xa1,0x01,
     0x05,0x09,0x19,0x01,0x29,0x10,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x10,0x81,0x02,
@@ -99,6 +108,8 @@ static uint8_t const switch_report_desc[] = {
     0x35,0x00,0x45,0x00,0x75,0x08,0x95,0x04,0x81,0x02,
     0x06,0x00,0xff,0x09,0x20,0x75,0x08,0x95,0x01,0x81,0x02,0xc0
 };
+
+#endif
 
 #define COMPOSITE_ITF_CDC 0
 #define COMPOSITE_ITF_CDC_DATA 1
@@ -110,11 +121,14 @@ static uint8_t const switch_report_desc[] = {
 #define XINPUT_CONFIG_LEN (TUD_CONFIG_DESC_LEN + XINPUT_ITF_LEN + TUD_CDC_DESC_LEN)
 #define XBOX360_CONFIG_LEN 153
 
+#if !BB_LITE
 static const uint8_t hid_config_desc[] = {
     TUD_CONFIG_DESCRIPTOR(1, COMPOSITE_ITF_TOTAL, 0, COMPOSITE_CONFIG_LEN, 0, 100),
     TUD_CDC_DESCRIPTOR(COMPOSITE_ITF_CDC, 4, 0x81, 8, 0x02, 0x82, 64),
     TUD_HID_DESCRIPTOR(COMPOSITE_ITF_GAMEPAD, 5, HID_ITF_PROTOCOL_NONE, sizeof(generic_report_desc), 0x83, 16, 1)
 };
+
+#endif
 
 static const uint8_t mister_config_desc[] = {
     TUD_CONFIG_DESCRIPTOR(1, COMPOSITE_ITF_TOTAL, 0, COMPOSITE_CONFIG_LEN, 0, 100),
@@ -131,6 +145,7 @@ static const uint8_t touch_config_desc[]={
     TUD_HID_DESCRIPTOR(3,0,HID_ITF_PROTOCOL_NONE,sizeof(touch_mouse_report_desc),0x84,8,1)
 };
 
+#if !BB_LITE
 #define MULTI_CONFIG_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + BB_MAX_SLOTS * TUD_HID_DESC_LEN)
 static const uint8_t multi_config_desc[] = {
     TUD_CONFIG_DESCRIPTOR(1, 2 + BB_MAX_SLOTS, 0, MULTI_CONFIG_LEN, 0, 100),
@@ -184,7 +199,13 @@ static const uint8_t dualsense_config_desc[] = {
     TUD_CDC_DESCRIPTOR(1, 4, 0x83, 8, 0x04, 0x84, 64)
 };
 
+#endif
+
 uint8_t const* tud_descriptor_configuration_cb(uint8_t index) {
+#if BB_LITE
+    (void)index;
+    return bb_touch_mouse_current() ? touch_config_desc : mister_config_desc;
+#else
     if (bb_multi_mode()) return multi_config_desc;
     (void)index;
     bb_output_mode_t mode = bb_output_mode();
@@ -194,19 +215,26 @@ uint8_t const* tud_descriptor_configuration_cb(uint8_t index) {
     if (mode == BB_OUTPUT_DUALSENSE) return dualsense_config_desc;
     if (mode == BB_OUTPUT_SWITCH) return switch_config_desc;
     return hid_config_desc;
+#endif
 }
 
 uint8_t const* tud_hid_descriptor_report_cb(uint8_t instance) {
     if(instance==1 && !bb_multi_mode() && bb_touch_mouse_current() && bb_output_mode()==BB_OUTPUT_MISTER)return touch_mouse_report_desc;
+#if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_SWITCH) return switch_report_desc;
     if (bb_output_mode() == BB_OUTPUT_DUALSENSE) return bb_ds5_report_descriptor;
+#endif
     if (bb_output_mode() == BB_OUTPUT_MISTER) {
         memcpy(mister_report_desc, gamepad_report_desc, sizeof(gamepad_report_desc) - 1);
         memcpy(mister_report_desc + sizeof(gamepad_report_desc) - 1, pid_report_desc, sizeof(pid_report_desc));
         mister_report_desc[sizeof(mister_report_desc) - 1] = 0xc0;
         return mister_report_desc;
     }
+#if BB_LITE
+    return NULL;
+#else
     return generic_report_desc;
+#endif
 }
 
 static uint16_t str_desc[128];
@@ -226,7 +254,9 @@ static const char* string_for_index(uint8_t index) {
             bb_adapter_name_get(adapter_product_name, sizeof(adapter_product_name));
             return adapter_product_name;
         case 3:
+#if !BB_LITE
             if (mode == BB_OUTPUT_XBOX360) return bb_xbox360_security_serial();
+#endif
             if (!serial_string[0]) pico_get_unique_board_id_string(serial_string, sizeof(serial_string));
             return serial_string;
         case 4: return mode == BB_OUTPUT_XBOX360 ? "Xbox Security Method 3, Version 1.00, \xC2\xA9 2005 Microsoft Corporation. All rights reserved." : "BlueBridge CDC";

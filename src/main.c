@@ -10,7 +10,14 @@
 int main(void) {
     bb_state_init();
     flash_safe_execute_core_init();
+#if BB_LITE
+    // RP2040 scratch banks are only 4 KB each. CDC operations need a larger
+    // core-1 stack, explicitly reserved in main SRAM instead of scratch RAM.
+    static uint32_t usb_stack[6144] __attribute__((aligned(8)));
+    multicore_launch_core1_with_stack(bb_usb_core1, usb_stack, sizeof(usb_stack));
+#else
     multicore_launch_core1(bb_usb_core1);
+#endif
     if (cyw43_arch_init()) return 1;
     bb_led_init();
     bb_platform_init();

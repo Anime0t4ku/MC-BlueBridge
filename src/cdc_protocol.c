@@ -97,10 +97,16 @@ static void send_status(const char* id) {
     char bt_address[18];
     bb_bt_host_local_address(bt_address, sizeof(bt_address));
     char out[1536];
-    snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"Pico 2 W\",\"bt_ready\":%s,\"usb_ready\":%s,\"controller_connected\":%s,\"pairing\":%s,\"controller\":\"%s\",\"controller_index\":%d,\"active_profile\":%u,\"profile\":\"%s\",\"output_mode\":%u,\"output\":\"%s\",\"bt_reports\":%lu,\"usb_reports\":%lu,\"dropped_usb_reports\":%lu,\"raw_buttons\":%lu,\"button_capabilities\":%lu,\"battery_supported\":%s,\"battery_percent\":%u,\"battery_state\":%u,\"rumble_supported\":%s,\"capture_mode\":%u,\"xbox360_authenticated\":%s,\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, state.bt_ready ? "true" : "false", state.usb_ready ? "true" : "false", state.controller_connected ? "true" : "false", state.pairing ? "true" : "false", state.controller_name, state.controller_index, active_profile, profile.name, output_mode, bb_output_mode_name((bb_output_mode_t)output_mode), (unsigned long)state.bt_reports, (unsigned long)state.usb_reports, (unsigned long)state.dropped_usb_reports, (unsigned long)state.raw_buttons, (unsigned long)state.button_capabilities, state.battery_supported ? "true" : "false", state.battery_percent, state.battery_state, state.rumble_supported ? "true" : "false", state.capture_mode, bb_xbox360_authenticated() ? "true" : "false", bt_address);
+    snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"bt_ready\":%s,\"usb_ready\":%s,\"controller_connected\":%s,\"pairing\":%s,\"controller\":\"%s\",\"controller_index\":%d,\"active_profile\":%u,\"profile\":\"%s\",\"output_mode\":%u,\"output\":\"%s\",\"bt_reports\":%lu,\"usb_reports\":%lu,\"dropped_usb_reports\":%lu,\"raw_buttons\":%lu,\"button_capabilities\":%lu,\"battery_supported\":%s,\"battery_percent\":%u,\"battery_state\":%u,\"rumble_supported\":%s,\"capture_mode\":%u,\"xbox360_authenticated\":%s,\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, state.bt_ready ? "true" : "false", state.usb_ready ? "true" : "false", state.controller_connected ? "true" : "false", state.pairing ? "true" : "false", state.controller_name, state.controller_index, active_profile, profile.name, output_mode, bb_output_mode_name((bb_output_mode_t)output_mode), (unsigned long)state.bt_reports, (unsigned long)state.usb_reports, (unsigned long)state.dropped_usb_reports, (unsigned long)state.raw_buttons, (unsigned long)state.button_capabilities, state.battery_supported ? "true" : "false", state.battery_percent, state.battery_state, state.rumble_supported ? "true" : "false", state.capture_mode,
+#if BB_LITE
+        "false",
+#else
+        bb_xbox360_authenticated() ? "true" : "false",
+#endif
+        bt_address);
     size_t pos = strlen(out);
     if (pos && out[pos - 1] == '}') {
-        snprintf(out + pos - 1, sizeof(out) - pos + 1, ",\"multi_controller\":%s,\"max_connected\":%u,\"slot\":%u,\"turbo_available\":%s,\"macros_available\":%s,\"multi_controller_enabled\":%s,\"default_output_mode\":%u,\"output_slot\":%u}", bb_multi_mode() ? "true" : "false", bb_multi_mode() ? BB_MAX_SLOTS : 1, bb_slot_current(), bb_multi_mode() ? "false" : "true", bb_multi_mode() ? "false" : "true", bb_multi_transport_mode()?"true":"false", bb_output_default(), bb_output_slot());
+        snprintf(out + pos - 1, sizeof(out) - pos + 1, ",\"multi_controller\":%s,\"max_connected\":%u,\"slot\":%u,\"turbo_available\":%s,\"macros_available\":%s,\"multi_controller_enabled\":%s,\"default_output_mode\":%u,\"output_slot\":%u}", bb_multi_mode() ? "true" : "false", bb_multi_mode() ? BB_MAX_SLOTS : 1, bb_slot_current(), (BB_LITE || bb_multi_mode()) ? "false" : "true", (BB_LITE || bb_multi_mode()) ? "false" : "true", bb_multi_transport_mode()?"true":"false", bb_output_default(), bb_output_slot());
     }
     send_ok(id, out);
 }
@@ -316,6 +322,14 @@ static void handle_command(char* text) {
     char* cmd = next_field(&cursor);
     if (!proto || strcmp(proto, "BB1") || !id || !cmd) return;
 
+#if BB_LITE
+    if (!strcmp(cmd, "PROFILE_TUNE") || !strcmp(cmd, "PROFILE_MACRO") ||
+        !strcmp(cmd, "PROFILE_TURBO_MODIFIER") || !strcmp(cmd, "PROFILE_TURBO_CONTROL") ||
+        !strcmp(cmd, "CONTROLLER_OUTPUT_SET")) {
+        send_err(id, "unsupported_in_lite");
+        return;
+    }
+#endif
     if(!strcmp(cmd,"LIGHTBAR_GET")) {
         if(cursor){send_err(id,"lightbar");return;}send_lightbar(id);return;
     }
@@ -379,14 +393,18 @@ static void handle_command(char* text) {
         send_ok(id,out);return;
     }
     if (!strcmp(cmd, "HELLO")) {
-        char out[1024], adapter_name[BB_MAX_NAME], custom_name[BB_MAX_NAME];
+        char out[BB_LITE ? 1536 : 1024], adapter_name[BB_MAX_NAME], custom_name[BB_MAX_NAME];
         char adapter_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
         bb_adapter_name_get(adapter_name, sizeof(adapter_name));
         bb_adapter_custom_name_get(custom_name, sizeof(custom_name));
         pico_get_unique_board_id_string(adapter_id, sizeof(adapter_id));
         char bt_address[18];
         bb_bt_host_local_address(bt_address, sizeof(bt_address));
-        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"Pico 2 W\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":true,\"multi_controller_diagnostics\":true,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":true,\"native_xinput_modes\":true,\"output_modes\":true,\"bootsel_output_recovery\":true},\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
+#if BB_LITE
+        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"edition\":\"lite\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":false,\"multi_controller_diagnostics\":false,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":false,\"native_xinput_modes\":false,\"output_modes\":true,\"bootsel_output_recovery\":true,\"turbo\":false,\"macros\":false,\"profile_tuning\":false},\"max_connected_controllers\":1,\"max_remembered_controllers\":8,\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
+#else
+        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":true,\"multi_controller_diagnostics\":true,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":true,\"native_xinput_modes\":true,\"output_modes\":true,\"bootsel_output_recovery\":true},\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
+#endif
         send_ok(id, out);
         return;
     }
@@ -421,7 +439,7 @@ static void handle_command(char* text) {
     }
     if (!strcmp(cmd, "MODE_GET")) {
         char out[192];
-        snprintf(out, sizeof(out), "{\"multi_controller\":%s,\"max_connected\":%u,\"mister_only\":%s,\"multi_controller_enabled\":%s}", bb_multi_mode() ? "true" : "false", bb_multi_mode() ? BB_MAX_SLOTS : 1, bb_multi_mode() ? "true" : "false", bb_multi_transport_mode()?"true":"false");
+        snprintf(out, sizeof(out), "{\"multi_controller\":%s,\"max_connected\":%u,\"mister_only\":%s,\"multi_controller_enabled\":%s}", bb_multi_mode() ? "true" : "false", bb_multi_mode() ? BB_MAX_SLOTS : 1, (BB_LITE || bb_multi_mode()) ? "true" : "false", bb_multi_transport_mode()?"true":"false");
         send_ok(id, out);
         return;
     }

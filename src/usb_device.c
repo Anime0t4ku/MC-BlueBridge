@@ -182,6 +182,7 @@ void bb_usb_request_reenumeration(void) {
     critical_section_exit(&usb_lock);
 }
 
+#if !BB_LITE
 static uint8_t hat_to_xinput(uint8_t hat) {
     switch (hat) {
         case 1: return 0x01;
@@ -261,10 +262,16 @@ static bool send_switch_state(const bb_gamepad_report_t* r) {
     return tud_hid_report(0, out, sizeof(out));
 }
 
+#endif
+
 static void send_pending(void) {
     bb_output_mode_t mode = bb_output_mode();
     uint8_t report_slot = bb_multi_mode() ? usb_slot : bb_output_slot();
+#if BB_LITE
+    if (!tud_hid_n_ready(usb_slot)) return;
+#else
     if ((mode == BB_OUTPUT_XINPUT || mode == BB_OUTPUT_X360 || mode == BB_OUTPUT_XBOX360) ? !bb_xinput_ready() : !tud_hid_n_ready(usb_slot)) return;
+#endif
     bb_gamepad_report_t report;
     uint16_t latched_for_send = 0;
     bool send = false;
@@ -296,6 +303,7 @@ static void send_pending(void) {
     critical_section_exit(&usb_lock);
     if (!send) return;
     bool ok = false;
+#if !BB_LITE
     if (mode == BB_OUTPUT_XINPUT || mode == BB_OUTPUT_X360 || mode == BB_OUTPUT_XBOX360) ok = send_xinput(&report);
     else if (mode == BB_OUTPUT_DUALSENSE) {
         uint8_t body[BB_DS5_INPUT_SIZE];
@@ -315,7 +323,9 @@ static void send_pending(void) {
             report.lt, report.rt
         };
         ok = tud_hid_n_report(usb_slot, REPORT_ID_GAMEPAD, gamepad, sizeof(gamepad));
-    } else if (tud_hid_n_ready(usb_slot)) {
+    } else
+#endif
+    if (tud_hid_n_ready(usb_slot)) {
         hid_gamepad_report_t gamepad = {0};
         gamepad.x = report.x;
         gamepad.y = report.y;
@@ -386,8 +396,12 @@ static void handle_reenumeration(void) {
         press_previous_buttons[i]=latest_slots[i].buttons;
     }
     critical_section_exit(&usb_lock);
+#if !BB_LITE
     bb_ds5_reset();
+#endif
+#if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_XBOX360) bb_xbox360_auth_init();
+#endif
     tud_connect();
 }
 
@@ -395,7 +409,9 @@ void bb_usb_core1(void) {
     flash_safe_execute_core_init();
     critical_section_init(&usb_lock);
     usb_lock_ready = true;
+#if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_XBOX360) bb_xbox360_auth_init();
+#endif
     tusb_init();
     while (true) {
         if (bb_output_mode() == BB_OUTPUT_MISTER) {
@@ -405,8 +421,12 @@ void bb_usb_core1(void) {
             }
         }
         tud_task();
+#if !BB_LITE
         if (bb_output_mode() == BB_OUTPUT_XBOX360) bb_xbox360_auth_task();
+#endif
+#if !BB_LITE
         if (bb_output_mode() == BB_OUTPUT_DUALSENSE) bb_ds5_task();
+#endif
         bb_usb_service_pending();
         bb_cdc_poll();
         handle_reenumeration();
@@ -452,16 +472,19 @@ void tud_resume_cb(void) {
 }
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t* buffer, uint16_t reqlen) {
+#if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_DUALSENSE && !bb_multi_mode()) {
         if (instance != 0 || report_type != HID_REPORT_TYPE_FEATURE) return 0;
         return bb_ds5_get_feature(report_id, buffer, reqlen);
     }
+#endif
     if (instance >= (bb_multi_mode() ? BB_MAX_SLOTS : 1) || bb_output_mode() != BB_OUTPUT_MISTER) return 0;
     bb_feedback_select(instance);
     return bb_feedback_get(report_id, report_type == HID_REPORT_TYPE_FEATURE, buffer, reqlen);
 }
 
 void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const* buffer, uint16_t bufsize) {
+#if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_DUALSENSE && !bb_multi_mode()) {
         // Output reports arrive on the interrupt OUT endpoint (report_id 0, ID in
         // the first byte) or through SET_REPORT (ID already removed).
@@ -469,6 +492,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
             bb_ds5_handle_output(report_id, buffer, bufsize);
         return;
     }
+#endif
     if (instance >= (bb_multi_mode() ? BB_MAX_SLOTS : 1) || bb_output_mode() != BB_OUTPUT_MISTER || !buffer) return;
     if (report_type != HID_REPORT_TYPE_OUTPUT && report_type != HID_REPORT_TYPE_FEATURE) return;
     if (!report_id) {
@@ -480,6 +504,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     bb_feedback_set(report_id, report_type == HID_REPORT_TYPE_FEATURE, buffer, bufsize);
 }
 
+#if !BB_LITE
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const* request) {
     if (bb_output_mode() == BB_OUTPUT_XBOX360 && bb_xbox360_auth_control(rhport, stage, request)) return true;
     static const uint8_t compatible_id[40] = {
@@ -493,3 +518,5 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
     if (stage != CONTROL_STAGE_SETUP) return true;
     return tud_control_xfer(rhport, request, (void*)compatible_id, sizeof(compatible_id));
 }
+
+#endif

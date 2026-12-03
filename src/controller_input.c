@@ -64,6 +64,46 @@ uint8_t bb_hat_from_dpad(uint8_t dpad) {
     return 0;
 }
 
+#if BB_LITE
+void bb_input_submit(const bb_input_state_t* state) {
+    bb_state_update_live_input(state->x, state->y, state->rx, state->ry, state->lt, state->rt, state->dpad, state->buttons);
+    bool captured = bb_capture_process(state->buttons);
+    if (captured && !bb_capture_is_tester()) {
+        bb_gamepad_report_t neutral = {0};
+        bb_state_update_gamepad(&neutral);
+        bb_usb_submit(&neutral);
+        return;
+    }
+    bb_profile_t profile;
+    bb_active_profile_get(&profile);
+    bb_controller_t controller;
+    bb_active_controller_get(&controller, NULL);
+    bb_controller_kind_t kind = bb_controller_identify(controller.native_vendor_id, controller.native_product_id, controller.name);
+    uint8_t right_trigger_input = kind == BB_CONTROLLER_NSO_N64 ? 10 : 7;
+    bb_gamepad_report_t report = {
+        .x = axis_to_i8(state->x), .y = axis_to_i8(state->y),
+        .rx = axis_to_i8(state->rx), .ry = axis_to_i8(state->ry),
+        .hat = bb_hat_from_dpad(state->dpad)
+    };
+    for (unsigned i = 0; i < BB_BUTTON_COUNT; ++i) {
+        bool pressed = (state->buttons & (1u << i)) != 0;
+        bool trigger = i == 6 || i == right_trigger_input;
+        uint16_t analog = i == 6 ? state->lt : state->rt;
+        if (!pressed && !(trigger && analog)) continue;
+        uint8_t target = profile.button_map[i];
+        if (target >= BB_OUTPUT_BUTTON_COUNT) continue;
+        if (pressed) report.buttons |= (uint16_t)(1u << target);
+        uint8_t value = trigger && analog ? (analog > 255 ? 255 : (uint8_t)analog) : 255;
+        if (target == 6 && value > report.lt) report.lt = value;
+        if (target == 7 && value > report.rt) report.rt = value;
+    }
+    bb_state_update_gamepad(&report);
+    if (captured) {
+        bb_gamepad_report_t neutral = {0};
+        bb_usb_submit(&neutral);
+    } else bb_usb_submit(&report);
+}
+#else
 void bb_input_submit(const bb_input_state_t* state) {
     static uint32_t last_profile_id;
     static uint32_t previous_inputs;
@@ -188,6 +228,7 @@ void bb_input_submit(const bb_input_state_t* state) {
         bb_usb_submit(&report);
     }
 }
+#endif
 
 bb_controller_kind_t bb_controller_identify(uint16_t vid, uint16_t pid, const char* name) {
     if (contains_ci(name, "8bitdo") || contains_ci(name, "pro 3")) return BB_CONTROLLER_8BITDO;

@@ -164,7 +164,9 @@ typedef struct {
 } bb_driver_context_t;
 static bb_driver_context_t driver_slots[BB_MAX_SLOTS] = {
 {.diagnostic_battery_request_status=-1,.diagnostic_battery_status=-1,.gamecube_trigger_rest={255,255},.n64_center={2048,2048},.n64_below={2047,2047},.n64_above={2047,2047}},
+#if !BB_LITE
 {.diagnostic_battery_request_status=-1,.diagnostic_battery_status=-1,.gamecube_trigger_rest={255,255},.n64_center={2048,2048},.n64_below={2047,2047},.n64_above={2047,2047}}
+#endif
 };
 #define early_arcade_battery_report (driver_slots[bb_slot_current()].early_arcade_battery_report)
 #define have_early_arcade_battery_report (driver_slots[bb_slot_current()].have_early_arcade_battery_report)

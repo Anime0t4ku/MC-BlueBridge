@@ -1,5 +1,6 @@
 #pragma once
 #include "pico/stdlib.h"
+#include "bluebridge_features.h"
 #define CFG_TUD_ENABLED 1
 #define CFG_TUH_ENABLED 0
 #define CFG_TUSB_RHPORT0_MODE (OPT_MODE_DEVICE | OPT_MODE_FULL_SPEED)

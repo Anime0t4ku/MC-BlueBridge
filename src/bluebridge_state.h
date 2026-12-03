@@ -5,15 +5,13 @@
 #include "ds4_aim.h"
 #include "lightbar.h"
 
-#define BLUEBRIDGE_VERSION "2.0.0"
-#define BLUEBRIDGE_FIRMWARE_MANIFEST "MCBLUEBRIDGE|" BLUEBRIDGE_VERSION "|PICO2W|SCHEMA=16"
+#include "bluebridge_features.h"
 #define BLUEBRIDGE_PROTOCOL_VERSION 2
 #define BB_CONFIG_SCHEMA 16
 #define BB_MAX_NAME 32
 #define BB_MAX_PROFILE_NAME 24
 #define BB_MAX_CONTROLLERS 8
 #define BB_MAX_BLOCKED_DEVICES 16
-#define BB_MAX_SLOTS 2
 #define BB_MAX_PROFILES 8
 #define BB_BUTTON_COUNT 26
 #define BB_OUTPUT_BUTTON_COUNT 16
@@ -44,7 +42,6 @@ void bb_touch_mouse_set(bool enabled);
 bb_ds4_aim_t bb_ds4_aim_get(void);
 bb_ds4_aim_t bb_ds4_aim_current(void);
 bool bb_ds4_pointer_settings_set(bb_ds4_aim_t settings,bool mouse);
-#define BB_OUTPUT_LAST BB_OUTPUT_X360
 
 typedef struct __attribute__((packed)) {
     int8_t x;

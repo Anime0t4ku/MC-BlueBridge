@@ -1,4 +1,6 @@
 build/
+build-full/
+build-lite/
 .vscode/
 .idea/
 deps/btstack/

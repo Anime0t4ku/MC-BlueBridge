@@ -199,7 +199,9 @@ typedef struct {
 } bb_host_context_t;
 static bb_host_context_t host_slots[BB_MAX_SLOTS] = {
 {.closing_handle = HCI_CON_HANDLE_INVALID,.pending_classic_handle = HCI_CON_HANDLE_INVALID,.classic_handle = HCI_CON_HANDLE_INVALID,.le_handle = HCI_CON_HANDLE_INVALID,.ble_secure_connections_only = BB_SM_DEFAULT_SC_ONLY,.ble_stage = "idle",.ble_failed_stage = "none",.ble_setup_status = -1,.ble_pairing_reason = -1,.ble_key_minimum = 7,.ble_authentication = SM_AUTHREQ_BONDING | SM_AUTHREQ_SECURE_CONNECTION,.current_controller_index = -1},
+#if !BB_LITE
 {.closing_handle = HCI_CON_HANDLE_INVALID,.pending_classic_handle = HCI_CON_HANDLE_INVALID,.classic_handle = HCI_CON_HANDLE_INVALID,.le_handle = HCI_CON_HANDLE_INVALID,.ble_secure_connections_only = BB_SM_DEFAULT_SC_ONLY,.ble_stage = "idle",.ble_failed_stage = "none",.ble_setup_status = -1,.ble_pairing_reason = -1,.ble_key_minimum = 7,.ble_authentication = SM_AUTHREQ_BONDING | SM_AUTHREQ_SECURE_CONNECTION,.current_controller_index = -1}
+#endif
 };
 typedef struct {
     bd_addr_t addr;
