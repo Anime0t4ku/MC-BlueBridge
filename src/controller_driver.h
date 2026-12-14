@@ -6,6 +6,7 @@
 
 void bb_driver_reset(void);
 void bb_driver_set_identity(const bb_controller_identity_t* identity);
+bool bb_driver_apply_model(uint8_t model, bb_controller_identity_t* value);
 void bb_driver_set_hid_descriptor(const uint8_t* descriptor, uint16_t length);
 bool bb_driver_handle_xbox_ble_report(const uint8_t* report, uint16_t length);
 bool bb_driver_handle_hid_report(const uint8_t* report, uint16_t length);

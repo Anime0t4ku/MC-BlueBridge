@@ -156,9 +156,7 @@ void bb_input_submit(const bb_input_state_t* state) {
     report.ry = axis_to_i8(ry);
     uint16_t lt = apply_trigger_deadzone(state->lt, profile.trigger_deadzone);
     uint16_t rt = apply_trigger_deadzone(state->rt, profile.trigger_deadzone);
-    bb_controller_t controller;
-    bb_active_controller_get(&controller, NULL);
-    bb_controller_kind_t kind = bb_controller_identify(controller.native_vendor_id, controller.native_product_id, controller.name);
+    bb_controller_kind_t kind = bb_active_controller_kind();
     uint8_t right_trigger_input = (kind == BB_CONTROLLER_NSO_N64 || bb_controller_is_brawler64(kind)) ? 10 : 7;
     report.hat = bb_hat_from_dpad(state->dpad);
     uint16_t mapped = 0;
@@ -229,9 +227,16 @@ void bb_input_submit(const bb_input_state_t* state) {
 }
 #endif
 
+bool bb_controller_model_available(bb_controller_kind_t kind, uint16_t vid) {
+    // In particular, never offer an override for an identified Microsoft pad.
+    return vid != 0x045e && (kind == BB_CONTROLLER_GENERIC || kind == BB_CONTROLLER_XBOX_WIRELESS);
+}
+bb_controller_kind_t bb_controller_model_kind(bb_controller_kind_t kind, uint16_t vid, uint8_t model) {
+    if (model != BB_CONTROLLER_MODEL_BRAWLER64 || !bb_controller_model_available(kind, vid)) return kind;
+    return kind == BB_CONTROLLER_XBOX_WIRELESS ? BB_CONTROLLER_BRAWLER64_XINPUT : BB_CONTROLLER_BRAWLER64_DINPUT;
+}
+
 bb_controller_kind_t bb_controller_identify(uint16_t vid, uint16_t pid, const char* name) {
-    if (contains_ci(name, "brawler64") && contains_ci(name, "d-input")) return BB_CONTROLLER_BRAWLER64_DINPUT;
-    if (contains_ci(name, "brawler64") && contains_ci(name, "x-input")) return BB_CONTROLLER_BRAWLER64_XINPUT;
     if (contains_ci(name, "8bitdo") || contains_ci(name, "pro 3")) return BB_CONTROLLER_8BITDO;
     if (vid == 0x054c) {
         if (pid == 0x0ce6) return BB_CONTROLLER_DUALSENSE;
@@ -507,7 +512,7 @@ const char* bb_controller_kind_name(bb_controller_kind_t kind) {
         case BB_CONTROLLER_WII_REMOTE: return "Wii Remote";
         case BB_CONTROLLER_WII_CLASSIC: return "Wii Classic Controller";
         case BB_CONTROLLER_WII_BALANCE_BOARD: return "Wii Balance Board";
-        case BB_CONTROLLER_XBOX_WIRELESS: return "Xbox Wireless Controller";
+        case BB_CONTROLLER_XBOX_WIRELESS: return "Xbox Controller";
         case BB_CONTROLLER_XBOX_ONE: return "Xbox One Controller";
         case BB_CONTROLLER_XBOX_SERIES: return "Xbox Series Controller";
         case BB_CONTROLLER_XBOX_ADAPTIVE: return "Xbox Adaptive Controller";

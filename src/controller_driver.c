@@ -1457,8 +1457,10 @@ static bool parse_generic(const uint8_t* report, uint16_t length) {
     bool m30 = identity.kind == BB_CONTROLLER_8BITDO && eightbitdo_name_has("m30");
     bool micro = identity.kind == BB_CONTROLLER_8BITDO && eightbitdo_name_has("micro");
     bool xbox = is_xbox_controller();
+    bool generic_xinput = identity.kind == BB_CONTROLLER_XBOX_WIRELESS &&
+        bb_brawler64_identify(identity.vendor_id, identity.product_id, hid_descriptor, hid_descriptor_len) == BB_CONTROLLER_BRAWLER64_XINPUT;
     // Home arrives in its own report (arcade stick, or an 8BitDo pad in X-input mode)
-    bool home_report = arcade || (identity.kind == BB_CONTROLLER_8BITDO && descriptor_has_menu_button());
+    bool home_report = generic_xinput || arcade || (identity.kind == BB_CONTROLLER_8BITDO && descriptor_has_menu_button());
     if (arcade || m30 || micro || xbox) {
         bool numbered = btstack_hid_report_id_declared(hid_descriptor, hid_descriptor_len);
         int expected = btstack_hid_get_report_size_for_id(numbered ? report[0] : HID_REPORT_ID_UNDEFINED, HID_REPORT_TYPE_INPUT, hid_descriptor, hid_descriptor_len);
@@ -1558,7 +1560,7 @@ static bool parse_generic(const uint8_t* report, uint16_t length) {
             default: break;
         }
     }
-    if (xbox && !primary_input) {
+    if (xbox && !primary_input && !(generic_xinput && home_present)) {
         // Battery/auxiliary reports must not replace the current gamepad state.
         if (!xbox_consumer_caps) return true;
         if (have_last_input_state) s = last_input_state;
@@ -1571,11 +1573,19 @@ static bool parse_generic(const uint8_t* report, uint16_t length) {
         // triggers on Rx/Ry; newer layouts use Simulation Controls instead.
         if (axis_present[0]) s.x = hid_axis(axes[0], axis_minimum[0], axis_maximum[0]);
         if (axis_present[1]) s.y = hid_axis(axes[1], axis_minimum[1], axis_maximum[1]);
-        if (axis_present[2]) s.rx = hid_axis(axes[2], axis_minimum[2], axis_maximum[2]);
-        if (axis_present[5]) s.ry = hid_axis(axes[5], axis_minimum[5], axis_maximum[5]);
-        if (!xbox_sim_triggers) {
-            if (axis_present[3]) s.lt = generic_trigger(axes[3], axis_minimum[3], axis_maximum[3]);
-            if (axis_present[4]) s.rt = generic_trigger(axes[4], axis_minimum[4], axis_maximum[4]);
+        if (generic_xinput) {
+            // Shared generic Xbox layout: Rx/Ry are the right stick, Z/Rz triggers.
+            if (axis_present[3]) s.rx = hid_axis(axes[3], axis_minimum[3], axis_maximum[3]);
+            if (axis_present[4]) s.ry = hid_axis(axes[4], axis_minimum[4], axis_maximum[4]);
+            if (axis_present[2]) s.lt = generic_trigger(axes[2], axis_minimum[2], axis_maximum[2]);
+            if (axis_present[5]) s.rt = generic_trigger(axes[5], axis_minimum[5], axis_maximum[5]);
+        } else {
+            if (axis_present[2]) s.rx = hid_axis(axes[2], axis_minimum[2], axis_maximum[2]);
+            if (axis_present[5]) s.ry = hid_axis(axes[5], axis_minimum[5], axis_maximum[5]);
+            if (!xbox_sim_triggers) {
+                if (axis_present[3]) s.lt = generic_trigger(axes[3], axis_minimum[3], axis_maximum[3]);
+                if (axis_present[4]) s.rt = generic_trigger(axes[4], axis_minimum[4], axis_maximum[4]);
+            }
         }
         const int8_t gap_map[16] = {0,1,-1,2,3,-1,4,5,-1,-1,8,9,12,10,11,13};
         const int8_t sequential_map[15] = {0,1,2,3,4,5,8,9,10,11,12,-1,-1,-1,13};
@@ -1800,6 +1810,7 @@ void bb_driver_set_identity(const bb_controller_identity_t* value) {
     if (!preserve_battery) have_early_arcade_battery_report = false;
     if (value) identity = *value;
     else memset(&identity, 0, sizeof(identity));
+    bb_state_set_input_kind(identity.kind);
     bb_usb_set_press_latch(identity.kind == BB_CONTROLLER_DUALSENSE || identity.kind == BB_CONTROLLER_DUALSENSE_EDGE);
     memset(eightbitdo_axis_roles, 0, sizeof(eightbitdo_axis_roles));
     eightbitdo_axis_roles_ready = false;
@@ -1849,12 +1860,11 @@ static bool descriptor_has(const uint8_t* descriptor, uint16_t length, const uin
 
 bool bb_driver_refine_identity_from_hid_descriptor(const uint8_t* descriptor, uint16_t length, bb_controller_identity_t* value) {
     if (!descriptor || !value) return false;
-    bb_controller_kind_t brawler = bb_brawler64_identify(value->vendor_id, value->product_id, descriptor, length);
-    if (brawler != BB_CONTROLLER_UNKNOWN) {
-        const char* name = bb_controller_kind_name(brawler);
-        if (value->kind == brawler && !strcmp(value->name, name)) return false;
-        value->kind = brawler;
-        snprintf(value->name, sizeof(value->name), "%s", name);
+    // A report layout identifies a protocol, never a physical controller model.
+    if (value->kind == BB_CONTROLLER_GENERIC &&
+        bb_brawler64_identify(value->vendor_id, value->product_id, descriptor, length) == BB_CONTROLLER_BRAWLER64_XINPUT) {
+        value->kind = BB_CONTROLLER_XBOX_WIRELESS;
+        snprintf(value->name, sizeof(value->name), "%s", bb_controller_kind_name(value->kind));
         return true;
     }
     if (value->kind == BB_CONTROLLER_8BITDO &&
@@ -1894,8 +1904,20 @@ bool bb_driver_refine_identity_from_hid_descriptor(const uint8_t* descriptor, ui
 }
 
 bool bb_driver_refine_current_identity(bb_controller_identity_t* value) {
-    if (!value || bb_brawler64_identify(value->vendor_id, value->product_id, hid_descriptor, hid_descriptor_len) == BB_CONTROLLER_UNKNOWN) return false;
+    if (!value || !bb_controller_model_available(value->kind, value->vendor_id) ||
+        bb_brawler64_identify(value->vendor_id, value->product_id, hid_descriptor, hid_descriptor_len) == BB_CONTROLLER_UNKNOWN) return false;
     return bb_driver_refine_identity_from_hid_descriptor(hid_descriptor, hid_descriptor_len, value);
+}
+
+bool bb_driver_apply_model(uint8_t model, bb_controller_identity_t* value) {
+    if (!value || model != BB_CONTROLLER_MODEL_BRAWLER64 ||
+        !bb_controller_model_available(value->kind, value->vendor_id)) return false;
+    bb_controller_kind_t kind = bb_brawler64_identify(value->vendor_id, value->product_id, hid_descriptor, hid_descriptor_len);
+    if (!bb_controller_is_brawler64(kind)) return false;
+    // Explicit selection is still bounded to the layouts this parser supports.
+    value->kind = kind;
+    snprintf(value->name, sizeof(value->name), "%s", bb_controller_kind_name(kind));
+    return true;
 }
 
 bool bb_driver_handle_xbox_ble_report(const uint8_t* report, uint16_t length) {

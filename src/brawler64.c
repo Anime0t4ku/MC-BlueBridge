@@ -1,9 +1,9 @@
 #include "brawler64.h"
 #include <string.h>
 
-/* Exact descriptors from the Brawler64 NSO Edition D/X-input captures.
- * VID/PID must also be absent: generic names alone must never reclassify
- * a genuine Xbox or Nintendo controller. No individual MAC is hard-coded. */
+/* Shared D/X-input report layouts, captured from a Brawler64 NSO Edition.
+ * These are NOT model identifiers (8BitDo and others share these bytes).
+ * Brawler decoding requires an explicit per-controller model selection. */
 static const uint8_t dinput_descriptor[] = {
     0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,
     0x09,0xcd,0x09,0xb6,0x09,0xb5,0x09,0xea,0x09,0xe9,0x09,0xb8,0x0a,0x24,0x02,0x0a,

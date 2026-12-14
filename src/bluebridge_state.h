@@ -8,7 +8,7 @@
 #include "bluebridge_features.h"
 #include "controller_input.h"
 #define BLUEBRIDGE_PROTOCOL_VERSION 2
-#define BB_CONFIG_SCHEMA 16
+#define BB_CONFIG_SCHEMA 17
 #define BB_MAX_NAME 32
 #define BB_MAX_PROFILE_NAME 24
 #define BB_MAX_CONTROLLERS 8
@@ -122,7 +122,15 @@ typedef struct __attribute__((packed)) {
     uint8_t ds4_right_click;
     // Zero inherits the adapter default. Indexed with controllers[], not profiles.
     uint8_t controller_output_overrides[BB_MAX_CONTROLLERS];
+    uint8_t controller_model_overrides[BB_MAX_CONTROLLERS];
 } bb_config_t;
+
+#define BB_CONFIG_V16_SIZE offsetof(bb_config_t, controller_model_overrides)
+// Automatic names/IDs are retained separately from the applied input parser.
+bool bb_controller_model_get(uint8_t index, uint32_t* id, uint8_t* model, bool* available);
+bool bb_controller_model_set(uint8_t index, uint32_t id, uint8_t model);
+bb_controller_kind_t bb_controller_kind_get(uint8_t index);
+void bb_state_set_input_kind(bb_controller_kind_t kind);
 
 #define BB_CONFIG_V15_SIZE offsetof(bb_config_t, controller_output_overrides)
 #define BB_CONFIG_V14_SIZE offsetof(bb_config_t, ds4_right_click)

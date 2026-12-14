@@ -1,4 +1,5 @@
 #include "bt_host.h"
+#include "bt_identity_capture.h"
 #include "lightbar.h"
 #include <stdio.h>
 #include "bluebridge_state.h"
@@ -82,6 +83,9 @@ static bd_addr_t ble_address_lookup_addr;
 static uint8_t ble_address_lookup_type;
 static uint32_t ble_address_lookup_at;
 typedef struct {
+    bb_bt_identity_capture_t identity_capture;
+    bool identity_query_apply;
+    bool connected_name_apply_identity;
     uint32_t classic_attempt_started;
     bool classic_attempt_active;
     hci_con_handle_t pending_classic_handle;
@@ -145,6 +149,8 @@ typedef struct {
     uint16_t pending_vid;
     uint16_t pending_pid;
     bb_controller_identity_t current_identity;
+    bb_controller_identity_t automatic_identity;
+    uint8_t connected_model;
     int current_controller_index;
     gatt_client_notification_t nintendo_listener;
     gatt_client_characteristic_t nintendo_characteristic;
@@ -208,6 +214,7 @@ typedef struct {
     bd_addr_t addr;
     uint8_t page_scan_repetition_mode;
     uint16_t clock_offset;
+    uint32_t class_of_device;
     bool controller_peripheral;
 } bb_classic_name_candidate_t;
 static bb_classic_name_candidate_t classic_name_candidates[BB_CLASSIC_NAME_CANDIDATES];
@@ -264,6 +271,7 @@ static bool recovery_waiting(void) {
     return recovery_command || (recovery_until && (int32_t)(recovery_until-btstack_run_loop_get_time_ms())>0);
 }
 static volatile bool multi_disconnect_requests[BB_MAX_SLOTS];
+static volatile uint32_t model_disconnect_requests[BB_MAX_SLOTS];
 static int free_slot(void) {
     if (recovery_waiting()) return -1;
     if (!bb_multi_mode()) {
@@ -363,7 +371,7 @@ bool bb_bt_host_diagnostics_slot(uint8_t slot, char* out, size_t size) {
     if (!out || size < 512) return false;
     char name_hex[65];
     static const char digits[] = "0123456789abcdef";
-    const char* peer_name = context->ble_peer_name[0] ? context->ble_peer_name : context->pending_name;
+    const char* peer_name = context->identity_capture.name;
     size_t name_length = strlen(peer_name);
     for (size_t i = 0; i < name_length; ++i) {
         uint8_t value = (uint8_t)peer_name[i];
@@ -385,9 +393,17 @@ bool bb_bt_host_diagnostics_slot(uint8_t slot, char* out, size_t size) {
         name_hex, identity_hex, transport_hex, slot, context->ble_key_minimum, context->ble_authentication, context->ble_pairing_reason, context->ble_stage, context->ble_failed_stage, context->ble_setup_status, (unsigned long)context->ble_attempt_count,
         context->ble_connecting ? "true" : "false", context->le_handle, context->hids_cid, context->current_controller_index,
         context->classic_connecting ? "true" : "false", context->classic_attempt_active ? "true" : "false", context->ble_security_retry ? "true" : "false", context->ble_secure_connections_only ? "true" : "false");
-    return written >= 0 && (size_t)written < size;
+    if (written < 1 || (size_t)written >= size) return false;
+    size_t used = (size_t)written - 1u; // replace the legacy closing brace
+    if (!bb_bt_capture_json(&context->identity_capture, out, size, &used) || used + 1u >= size) return false;
+    out[used++] = '}';
+    out[used] = 0;
+    return true;
 }
 
+#define capture_info (host_slots[bb_slot_current()].identity_capture)
+#define identity_query_apply (host_slots[bb_slot_current()].identity_query_apply)
+#define connected_name_apply_identity (host_slots[bb_slot_current()].connected_name_apply_identity)
 #define classic_attempt_started (host_slots[bb_slot_current()].classic_attempt_started)
 #define classic_attempt_active (host_slots[bb_slot_current()].classic_attempt_active)
 #define pending_classic_handle (host_slots[bb_slot_current()].pending_classic_handle)
@@ -451,6 +467,8 @@ bool bb_bt_host_diagnostics_slot(uint8_t slot, char* out, size_t size) {
 #define pending_vid (host_slots[bb_slot_current()].pending_vid)
 #define pending_pid (host_slots[bb_slot_current()].pending_pid)
 #define current_identity (host_slots[bb_slot_current()].current_identity)
+#define automatic_identity (host_slots[bb_slot_current()].automatic_identity)
+#define connected_model (host_slots[bb_slot_current()].connected_model)
 #define current_controller_index (host_slots[bb_slot_current()].current_controller_index)
 #define nintendo_listener (host_slots[bb_slot_current()].nintendo_listener)
 #define nintendo_characteristic (host_slots[bb_slot_current()].nintendo_characteristic)
@@ -1213,7 +1231,7 @@ static void reset_classic_name_candidates(void) {
     classic_name_request_active = false;
 }
 
-static void queue_classic_name_candidate(const uint8_t addr[6], uint8_t page_scan_repetition_mode, uint16_t clock_offset, bool controller_peripheral) {
+static void queue_classic_name_candidate(const uint8_t addr[6], uint8_t page_scan_repetition_mode, uint16_t clock_offset, bool controller_peripheral, uint32_t cod) {
     for (uint8_t i = 0; i < classic_name_candidate_count; ++i) {
         if (same_address(classic_name_candidates[i].addr, addr)) return;
     }
@@ -1222,6 +1240,7 @@ static void queue_classic_name_candidate(const uint8_t addr[6], uint8_t page_sca
     memcpy(candidate->addr, addr, 6);
     candidate->page_scan_repetition_mode = page_scan_repetition_mode;
     candidate->clock_offset = clock_offset;
+    candidate->class_of_device = cod;
     candidate->controller_peripheral = controller_peripheral;
 }
 
@@ -1297,25 +1316,36 @@ static bool accept_candidate(const uint8_t addr[6], const char* name, bool proto
     return protocol_hint || likely_controller_name(name);
 }
 
+static bool publish_controller_identity(const bb_controller_identity_t* base) {
+    bb_controller_identity_t applied = *base;
+    bb_driver_apply_model(connected_model, &applied);
+    bool base_changed = memcmp(base, &automatic_identity, sizeof(*base)) != 0;
+    bool applied_changed = memcmp(&applied, &current_identity, sizeof(applied)) != 0;
+    if (!base_changed && !applied_changed) return false;
+    automatic_identity = *base;
+    current_identity = applied;
+    if (current_controller_index >= 0 && base_changed)
+        bb_controller_update_identity((uint8_t)current_controller_index, base->vendor_id, base->product_id, base->name);
+    bb_driver_set_identity(&current_identity);
+    if (current_controller_index >= 0) bb_state_set_controller(true, current_controller_index, current_identity.name);
+    return true;
+}
+
 static void refresh_classic_identity(const char* name, uint16_t vid, uint16_t pid) {
     if (!classic_hid_cid || current_controller_index < 0) return;
-    bb_controller_identity_t updated = current_identity;
+    bb_controller_identity_t updated = automatic_identity;
     if (vid) updated.vendor_id = vid;
     if (pid) updated.product_id = pid;
-    const char* resolved = name && name[0] ? name : current_identity.name;
-    if (current_identity.kind == BB_CONTROLLER_8BITDO && name_has(current_identity.name, "sn30 pro") && name_has(resolved, "8bitdo controller")) resolved = current_identity.name;
-    if (current_identity.kind == BB_CONTROLLER_8BITDO && name_has(current_identity.name, "nes30") && name_has(resolved, "8bitdo controller")) resolved = current_identity.name;
+    const char* resolved = name && name[0] ? name : automatic_identity.name;
+    if (automatic_identity.kind == BB_CONTROLLER_8BITDO && name_has(automatic_identity.name, "sn30 pro") && name_has(resolved, "8bitdo controller")) resolved = automatic_identity.name;
+    if (automatic_identity.kind == BB_CONTROLLER_8BITDO && name_has(automatic_identity.name, "nes30") && name_has(resolved, "8bitdo controller")) resolved = automatic_identity.name;
     if (updated.vendor_id == 0x2dc8 && updated.product_id == 0x9020) resolved = "8BitDo Micro";
-    if (current_identity.kind == BB_CONTROLLER_8BITDO && name_has(current_identity.name, "arcade stick") && name_has(resolved, "pro controller")) resolved = current_identity.name;
+    if (automatic_identity.kind == BB_CONTROLLER_8BITDO && name_has(automatic_identity.name, "arcade stick") && name_has(resolved, "pro controller")) resolved = automatic_identity.name;
     bb_controller_kind_t kind = bb_controller_identify(updated.vendor_id, updated.product_id, resolved);
     if (kind != BB_CONTROLLER_GENERIC) updated.kind = kind;
     bb_controller_display_name(updated.kind, resolved, updated.name, sizeof(updated.name));
     bb_driver_refine_current_identity(&updated);
-    if (memcmp(&updated, &current_identity, sizeof(updated)) == 0) return;
-    current_identity = updated;
-    bb_driver_set_identity(&current_identity);
-    bb_controller_update_identity((uint8_t)current_controller_index, updated.vendor_id, updated.product_id, updated.name);
-    bb_state_set_controller(true, current_controller_index, updated.name);
+    if (!publish_controller_identity(&updated)) return;
     if (updated.kind == BB_CONTROLLER_8BITDO && name_has(updated.name, "pro 3")) hid_host_send_get_report(classic_hid_cid, HID_REPORT_TYPE_FEATURE, 0x06);
 }
 
@@ -1331,31 +1361,58 @@ static void classic_identity_result(uint8_t packet_type, uint16_t channel, uint8
 static void classic_identity_result_impl(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
     (void)channel;
     (void)size;
-    if (packet_type != HCI_EVENT_PACKET || !identity_query_active) return;
+    if (packet_type != HCI_EVENT_PACKET || !identity_query_active || size < 3) return;
     uint8_t event = hci_event_packet_get_type(packet);
-    if (event == SDP_EVENT_QUERY_ATTRIBUTE_VALUE) {
-        uint16_t record = sdp_event_query_attribute_byte_get_record_id(packet);
+    if (identity_query_generation != classic_generation || identity_query_cid != classic_hid_cid ||
+        !same_address(identity_query_addr, current_identity.address)) {
+        if (event == SDP_EVENT_QUERY_COMPLETE) identity_query_active = false;
+        return;
+    }
+    if (event == SDP_EVENT_QUERY_ATTRIBUTE_BYTE || event == SDP_EVENT_QUERY_ATTRIBUTE_VALUE) {
+        if (size < 8) return;
+        // Some BTstack versions label streamed byte events as VALUE too.
+        // Numeric Device ID elements start with 0x09 (or 0x28 for a bool),
+        // so their inline data cannot be a byte offset below length 2/3.
+        uint16_t record = little_endian_read_16(packet, 2);
+        uint16_t attribute = little_endian_read_16(packet, 4);
+        uint16_t length = little_endian_read_16(packet, 6);
         if (record != identity_query_record) {
             identity_query_record = record;
             identity_query_vid = 0;
             identity_query_pid = 0;
             identity_query_source = 0;
         }
-        uint16_t length = sdp_event_query_attribute_byte_get_attribute_length(packet);
-        uint16_t offset = sdp_event_query_attribute_byte_get_data_offset(packet);
-        if (length != sizeof(identity_attribute) || offset >= length) return;
-        identity_attribute[offset] = sdp_event_query_attribute_byte_get_data(packet);
-        if (offset + 1 != length || identity_attribute[0] != 0x09) return;
+        bb_bt_capture_record(&capture_info, record);
+        if (length != 2 && length != sizeof(identity_attribute)) return;
+        bool streamed = event == SDP_EVENT_QUERY_ATTRIBUTE_BYTE ||
+            (size == 11 && little_endian_read_16(packet, 8) < length);
+        if (streamed) {
+            if (size < 11) return;
+            uint16_t offset = little_endian_read_16(packet, 8);
+            if (offset >= length) return;
+            identity_attribute[offset] = packet[10];
+            if (offset + 1u != length) return;
+        } else {
+            if (size < 8u + length) return;
+            memcpy(identity_attribute, packet + 8, length);
+        }
+        if (length == 2 && identity_attribute[0] == 0x28 && attribute == 0x0204) {
+            bb_bt_capture_pnp_attribute(&capture_info, attribute, identity_attribute[1] != 0);
+            return;
+        }
+        if (length != 3 || identity_attribute[0] != 0x09) return;
         uint16_t value = ((uint16_t)identity_attribute[1] << 8) | identity_attribute[2];
-        uint16_t attribute = sdp_event_query_attribute_byte_get_attribute_id(packet);
+        bb_bt_capture_pnp_attribute(&capture_info, attribute, value);
         if (attribute == BLUETOOTH_ATTRIBUTE_VENDOR_ID) identity_query_vid = value;
         if (attribute == BLUETOOTH_ATTRIBUTE_PRODUCT_ID) identity_query_pid = value;
         if (attribute == BLUETOOTH_ATTRIBUTE_VENDOR_ID_SOURCE) identity_query_source = value;
     } else if (event == SDP_EVENT_QUERY_COMPLETE) {
+        capture_info.sdp_complete = true;
+        capture_info.sdp_status = sdp_event_query_complete_get_status(packet);
         identity_query_active = false;
         if (sdp_event_query_complete_get_status(packet) == ERROR_CODE_SUCCESS &&
             identity_query_generation == classic_generation && identity_query_cid == classic_hid_cid && same_address(identity_query_addr, current_identity.address) &&
-            identity_query_source == DEVICE_ID_VENDOR_ID_SOURCE_USB && identity_query_vid && identity_query_pid) {
+            identity_query_apply && identity_query_source == DEVICE_ID_VENDOR_ID_SOURCE_USB && identity_query_vid && identity_query_pid) {
             refresh_classic_identity(NULL, identity_query_vid, identity_query_pid);
         }
     }
@@ -1374,7 +1431,11 @@ static void service_classic_identity(void) {
     identity_query_source = 0;
     identity_query_active = true;
     sdp_owner = bb_slot_current();
-    if (sdp_client_query_uuid16(classic_identity_result, identity_query_addr, BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION) != ERROR_CODE_SUCCESS) {
+    capture_info.sdp_started = true;
+    capture_info.sdp_complete = false;
+    int status = sdp_client_query_uuid16(classic_identity_result, identity_query_addr, BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION);
+    capture_info.sdp_status = (int16_t)status;
+    if (status != ERROR_CODE_SUCCESS) {
         identity_query_active = false;
         identity_query_pending = true;
     }
@@ -1439,6 +1500,10 @@ static void activate_controller(const uint8_t addr[6], uint8_t address_type, uin
         return;
     }
     current_controller_index = controller_index;
+    automatic_identity = current_identity;
+    connected_model = BB_CONTROLLER_MODEL_AUTO;
+    bb_controller_model_get(controller_index, NULL, &connected_model, NULL);
+    bb_driver_apply_model(connected_model, &current_identity);
     bb_driver_set_identity(&current_identity);
     if (current_identity.kind == BB_CONTROLLER_NSO_N64 && classic_hid_cid && !classic_switch_protocol) {
         classic_switch_protocol = true;
@@ -1636,6 +1701,8 @@ static void stop_scans(void) {
 static void connect_classic(const uint8_t addr[6], const char* name) {
     if (multi_discovery_paused(btstack_run_loop_get_time_ms())) return;
     if (classic_connecting || ble_connecting || free_slot() < 0) return;
+    bb_bt_capture_begin(&capture_info, addr, false, name, 1);
+    ble_peer_name[0] = 0;
     reset_classic_name_candidates();
     classic_connecting = true;
     classic_attempt_active = true;
@@ -1664,10 +1731,11 @@ static void configure_ble_security(void) {
     sm_set_encryption_key_size_range(ble_key_minimum, 16);
 }
 
-static void connect_ble(const uint8_t addr[6], bd_addr_type_t addr_type, const char* name, bool custom_nintendo, bool gamecube, uint16_t vid, uint16_t pid) {
+static void connect_ble(const uint8_t addr[6], bd_addr_type_t addr_type, const char* name, bool custom_nintendo, bool gamecube, uint16_t vid, uint16_t pid, uint8_t name_source) {
     const char* resolved_name = name && name[0] ? name : remembered_name(addr);
     if (multi_discovery_paused(btstack_run_loop_get_time_ms())) return;
     if (connection_in_progress() || slot_for_address(addr) >= 0 || free_slot() < 0) return;
+    bb_bt_capture_begin(&capture_info, addr, true, resolved_name, name && name[0] ? name_source : 2);
     ble_connecting = true;
     ble_attempt_started = btstack_run_loop_get_time_ms();
     ble_setup_started = false;
@@ -1839,15 +1907,10 @@ static void hids_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pa
             const uint8_t* descriptor = hids_host_descriptor_storage_get_descriptor_data(hids_cid, service);
             uint16_t descriptor_len = hids_host_descriptor_storage_get_descriptor_len(hids_cid, service);
             bb_driver_set_hid_descriptor(descriptor, descriptor_len);
-            bb_controller_identity_t refined = current_identity;
-            if (bb_brawler64_identify(refined.vendor_id, refined.product_id, descriptor, descriptor_len) != BB_CONTROLLER_UNKNOWN &&
-                bb_driver_refine_identity_from_hid_descriptor(descriptor, descriptor_len, &refined)) {
-                current_identity = refined;
-                bb_driver_set_identity(&current_identity);
-                if (current_controller_index >= 0) {
-                    bb_controller_update_identity((uint8_t)current_controller_index, refined.vendor_id, refined.product_id, refined.name);
-                    bb_state_set_controller(true, current_controller_index, refined.name);
-                }
+            bb_controller_identity_t refined = automatic_identity;
+            if (bb_controller_model_available(refined.kind, refined.vendor_id)) {
+                bb_driver_refine_identity_from_hid_descriptor(descriptor, descriptor_len, &refined);
+                publish_controller_identity(&refined);
             }
             if (!eightbitdo_ble_rumble && current_identity.kind == BB_CONTROLLER_8BITDO && descriptor && descriptor_len &&
                 btstack_hid_get_report_size_for_id(5, HID_REPORT_TYPE_OUTPUT, descriptor, descriptor_len) == 4) {
@@ -1942,6 +2005,14 @@ static void ultimate2c_protocol_handler_impl(uint8_t packet_type, uint16_t chann
     }
 }
 
+static uint8_t query_device_information(void) {
+    capture_info.dis_started = true;
+    capture_info.dis_complete = false;
+    uint8_t status = device_information_service_client_query(le_handle, ble_identity_handler);
+    capture_info.dis_status = status;
+    return status;
+}
+
 static void ble_identity_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size);
 static void ble_identity_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
     uint8_t previous = bb_slot_current();
@@ -1955,8 +2026,38 @@ static void ble_identity_handler_impl(uint8_t packet_type, uint16_t channel, uin
     (void)channel;
     if ((packet_type != HCI_EVENT_PACKET && packet_type != HCI_EVENT_GATTSERVICE_META) || size < 6 || hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) return;
     switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_MANUFACTURER_NAME:
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_MODEL_NUMBER:
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_SERIAL_NUMBER:
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_HARDWARE_REVISION:
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_FIRMWARE_REVISION:
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_SOFTWARE_REVISION: {
+            if (le_handle == HCI_CON_HANDLE_INVALID || little_endian_read_16(packet, 3) != le_handle || packet[5] != ERROR_CODE_SUCCESS) return;
+            unsigned field;
+            switch (packet[2]) {
+                case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_MANUFACTURER_NAME: field = 0; break;
+                case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_MODEL_NUMBER: field = 1; break;
+                case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_SERIAL_NUMBER: field = 2; break;
+                case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_HARDWARE_REVISION: field = 3; break;
+                case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_FIRMWARE_REVISION: field = 4; break;
+                default: field = 5; break;
+            }
+            bb_bt_capture_string(&capture_info, field, packet + 6, size - 6u);
+            break;
+        }
+        case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_SYSTEM_ID:
+            if (size < 14 || le_handle == HCI_CON_HANDLE_INVALID || little_endian_read_16(packet, 3) != le_handle || packet[5] != ERROR_CODE_SUCCESS) return;
+            memcpy(capture_info.system_id, packet + 6, sizeof(capture_info.system_id));
+            capture_info.system_id_present = true;
+            break;
         case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_PNP_ID:
             if (size < 13 || gattservice_subevent_device_information_pnp_id_get_con_handle(packet) != le_handle || gattservice_subevent_device_information_pnp_id_get_att_status(packet) != ERROR_CODE_SUCCESS) return;
+            if (le_handle == HCI_CON_HANDLE_INVALID) return;
+            capture_info.pnp_source = gattservice_subevent_device_information_pnp_id_get_vendor_source_id(packet);
+            capture_info.pnp_vendor = gattservice_subevent_device_information_pnp_id_get_vendor_id(packet);
+            capture_info.pnp_product = gattservice_subevent_device_information_pnp_id_get_product_id(packet);
+            capture_info.pnp_version = little_endian_read_16(packet, 11);
+            capture_info.pnp_fields = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5);
             if (gattservice_subevent_device_information_pnp_id_get_vendor_source_id(packet) == 2) {
                 pending_vid = gattservice_subevent_device_information_pnp_id_get_vendor_id(packet);
                 pending_pid = gattservice_subevent_device_information_pnp_id_get_product_id(packet);
@@ -1964,6 +2065,8 @@ static void ble_identity_handler_impl(uint8_t packet_type, uint16_t channel, uin
             break;
         case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_DONE:
             if (gattservice_subevent_device_information_done_get_con_handle(packet) == le_handle && le_handle != HCI_CON_HANDLE_INVALID) {
+                capture_info.dis_complete = true;
+                capture_info.dis_status = packet[5];
                 if (ble_is_ultimate2c() && hids_cid) {
                     if (ultimate2c_setup_step == 5) {
                         ultimate2c_setup_step = 0;
@@ -1992,7 +2095,7 @@ static void sm_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, u
                 int slot = free_slot();
                 if (slot >= 0 && !bb_blocked_device_contains(identity) && remembered_address(identity) && slot_for_address(identity) < 0) {
                     bb_slot_enter((uint8_t)slot);
-                    if (!reconnect_blocked(identity)) connect_ble(address, ble_address_lookup_type, remembered_name(identity), false, false, 0, 0);
+                    if (!reconnect_blocked(identity)) connect_ble(address, ble_address_lookup_type, remembered_name(identity), false, false, 0, 0, 2);
                 }
             }
             bb_slot_enter(previous);
@@ -2066,7 +2169,7 @@ static void sm_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pack
         ble_stage = "protocol_probe";
     } else {
         ble_stage = "device_information";
-        if (device_information_service_client_query(le_handle, ble_identity_handler) != ERROR_CODE_SUCCESS) ble_start_hid();
+        if (query_device_information() != ERROR_CODE_SUCCESS) ble_start_hid();
     }
 }
 
@@ -2233,7 +2336,10 @@ static void classic_hid_event(uint8_t* packet) {
             classic_setup_pending = true;
             classic_setup_started = btstack_run_loop_get_time_ms();
             activate_controller(connected_addr, 0, 0, 0, resolved_name);
-            if (current_identity.kind == BB_CONTROLLER_GENERIC || current_identity.kind == BB_CONTROLLER_SWITCH_PRO || name_has(current_identity.name, "bluetooth controller")) {
+            connected_name_apply_identity = bb_controller_model_available(automatic_identity.kind, automatic_identity.vendor_id) || automatic_identity.kind == BB_CONTROLLER_SWITCH_PRO || name_has(automatic_identity.name, "bluetooth controller");
+            // Query the live name even for already identified controllers; keep the
+            // original classification policy separate from diagnostic collection.
+            {
                 memcpy(connected_name_addr, connected_addr, sizeof(connected_name_addr));
                 connected_name_request = gap_remote_name_request(connected_name_addr, 0, 0) == ERROR_CODE_SUCCESS;
             }
@@ -2247,16 +2353,12 @@ static void classic_hid_event(uint8_t* packet) {
                 uint16_t descriptor_len = hid_descriptor_storage_get_descriptor_len(classic_hid_cid);
                 bb_driver_set_hid_descriptor(descriptor, descriptor_len);
                 ds4_descriptor_ready = true;
-                if (current_identity.kind == BB_CONTROLLER_GENERIC || current_identity.kind == BB_CONTROLLER_SWITCH_PRO ||
-                    (current_identity.kind == BB_CONTROLLER_8BITDO && name_has(current_identity.name, "8bitdo controller"))) identity_query_pending = true;
-                bb_controller_identity_t refined = current_identity;
-                if (bb_driver_refine_identity_from_hid_descriptor(descriptor, descriptor_len, &refined)) {
-                    current_identity = refined;
-                    bb_driver_set_identity(&current_identity);
-                    if (current_controller_index >= 0) {
-                        bb_controller_update_identity((uint8_t)current_controller_index, current_identity.vendor_id, current_identity.product_id, current_identity.name);
-                        bb_state_set_controller(true, current_controller_index, current_identity.name);
-                    }
+                identity_query_apply = bb_controller_model_available(automatic_identity.kind, automatic_identity.vendor_id) || automatic_identity.kind == BB_CONTROLLER_SWITCH_PRO ||
+                    (automatic_identity.kind == BB_CONTROLLER_8BITDO && name_has(automatic_identity.name, "8bitdo controller"));
+                identity_query_pending = true; // capture raw Device ID for every Classic controller
+                bb_controller_identity_t refined = automatic_identity;
+                bb_driver_refine_identity_from_hid_descriptor(descriptor, descriptor_len, &refined);
+                if (publish_controller_identity(&refined)) {
                     if (current_identity.kind == BB_CONTROLLER_DUALSHOCK4) {
                         ds4_activation_pending = true;
                         ds4_activation_attempts = 0;
@@ -2378,6 +2480,8 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
             const char* name = remembered_name(addr);
             if (hci_event_connection_request_get_link_type(packet) == HCI_LINK_TYPE_ACL && (pairing || remembered_address(addr)) &&
                 !classic_connecting && !ble_connecting && current_controller_index < 0 && !reconnect_blocked(addr)) {
+                bb_bt_capture_begin(&capture_info, addr, false, name, 2);
+                ble_peer_name[0] = 0;
                 reset_classic_name_candidates();
                 memcpy(pending_addr, addr, sizeof(pending_addr));
                 copy_name(pending_name, sizeof(pending_name), name);
@@ -2419,9 +2523,15 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
             bool remembered = remembered_address(addr);
             if (pairing && !remembered && !name[0]) {
                 // Resolve the name before authentication so legacy Wii U Pro pairing can select its PIN.
-                queue_classic_name_candidate(addr, gap_event_inquiry_result_get_page_scan_repetition_mode(packet), gap_event_inquiry_result_get_clock_offset(packet), controller_peripheral);
+                queue_classic_name_candidate(addr, gap_event_inquiry_result_get_page_scan_repetition_mode(packet), gap_event_inquiry_result_get_clock_offset(packet), controller_peripheral, cod);
             } else if (pairing && (remembered || controller_peripheral || likely_controller_name(name))) {
-                if (accept_candidate(addr, name, controller_peripheral || remembered)) connect_classic(addr, name);
+                if (accept_candidate(addr, name, controller_peripheral || remembered)) {
+                    connect_classic(addr, name);
+                    if (classic_connecting && same_address(addr, pending_addr)) {
+                        capture_info.class_of_device = cod;
+                        capture_info.class_of_device_present = true;
+                    }
+                }
             }
             break;
         }
@@ -2432,6 +2542,7 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
             }
             break;
         case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE: {
+            if (size < 10) break;
             if (connected_name_request) {
                 bd_addr_t addr;
                 reverse_bd_addr(&packet[3], addr);
@@ -2439,8 +2550,9 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
                     connected_name_request = false;
                     if (packet[2] == ERROR_CODE_SUCCESS && classic_hid_cid && same_address(addr, current_identity.address)) {
                         char resolved[BB_MAX_NAME];
-                        copy_name(resolved, sizeof(resolved), (const char*)&packet[9]);
-                        refresh_classic_identity(resolved, 0, 0);
+                        bb_bt_capture_name(&capture_info, (const char*)&packet[9], size - 9u, 3);
+                        copy_name(resolved, sizeof(resolved), capture_info.name);
+                        if (connected_name_apply_identity) refresh_classic_identity(resolved, 0, 0);
                     }
                     break;
                 }
@@ -2460,7 +2572,12 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
             classic_name_request_active = false;
             bool controller_peripheral = classic_name_candidates[classic_name_candidate_index].controller_peripheral;
             if ((controller_peripheral || likely_controller_name(name)) && accept_candidate(addr, name, controller_peripheral)) {
+                uint32_t cod = classic_name_candidates[classic_name_candidate_index].class_of_device;
                 connect_classic(addr, name);
+                if (classic_connecting && same_address(addr, pending_addr)) {
+                    capture_info.class_of_device = cod;
+                    capture_info.class_of_device_present = true;
+                }
                 break;
             }
             classic_name_candidate_index++;
@@ -2476,6 +2593,7 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
             gap_event_advertising_report_get_address(packet, addr);
             if (bb_multi_transport_mode() && slot_for_address(addr) >= 0) break;
             adv_name(data, data_len, name, sizeof(name));
+            uint8_t name_source = name[0] ? 1 : 2;
             bool hogp = ad_data_contains_uuid16(data_len, data, ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE);
             bool nso_new = ad_data_contains_uuid128(data_len, data, (uint8_t*)nintendo_service_uuid);
             uint16_t adv_vid = 0;
@@ -2488,7 +2606,7 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
             if (!accept_ble_advertisement(addr, address_type, hogp, custom_nintendo)) break;
             if (custom_nintendo) {
                 if (!remembered_address(addr) && !pairing) break;
-                if (!name[0]) copy_name(name, sizeof(name), nintendo_ble_name(adv_pid));
+                if (!name[0]) { copy_name(name, sizeof(name), nintendo_ble_name(adv_pid)); name_source = 4; }
             } else if (!accept_candidate(addr, name, hogp)) {
                 uint8_t type = gap_event_advertising_report_get_address_type(packet);
                 if (!pairing && !ble_address_lookup_pending && !reconnect_blocked(addr) && type == BD_ADDR_TYPE_LE_RANDOM && (addr[0] & 0xc0u) == 0x40u) {
@@ -2500,7 +2618,8 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
                 }
                 break;
             }
-            connect_ble(addr, gap_event_advertising_report_get_address_type(packet), name, custom_nintendo, gamecube, adv_vid, adv_pid);
+            connect_ble(addr, gap_event_advertising_report_get_address_type(packet), name, custom_nintendo, gamecube, adv_vid, adv_pid, name_source);
+            if (ble_connecting && same_address(addr, pending_addr)) bb_bt_capture_advertisement(&capture_info, data, data_len);
             break;
         }
         case HCI_EVENT_META_GAP:
@@ -2571,6 +2690,17 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
 }
 
 static bool disconnect_current_impl(void);
+static void service_model_disconnect(void) {
+    uint8_t slot = bb_slot_current();
+    uint32_t requested_id = model_disconnect_requests[slot];
+    if (!requested_id) return;
+    model_disconnect_requests[slot] = 0;
+    uint32_t live_id = 0;
+    if (current_controller_index >= 0 &&
+        bb_controller_model_get((uint8_t)current_controller_index, &live_id, NULL, NULL) && live_id == requested_id)
+        disconnect_current_impl();
+}
+
 
 static volatile uint8_t pairing_command;
 static volatile bool forget_all_command;
@@ -2602,6 +2732,7 @@ static void service_slot(void) {
     service_link_recovery(now);
     service_classic_setup(now);
     service_dualsense_activation(now);
+    service_model_disconnect();
     if (multi_disconnect_requests[bb_slot_current()]) {
         multi_disconnect_requests[bb_slot_current()] = false;
         disconnect_current_impl();
@@ -2615,7 +2746,7 @@ static void service_slot(void) {
                 char name[sizeof(pending_name)];
                 memcpy(addr, pending_addr, sizeof(addr));
                 memcpy(name, pending_name, sizeof(name));
-                connect_ble(addr, pending_addr_type, name, false, false, pending_vid, pending_pid);
+                connect_ble(addr, pending_addr_type, name, false, false, pending_vid, pending_pid, 2);
                 ble_security_retry = true;
             }
             if (ble_connecting) {
@@ -2667,7 +2798,7 @@ static void service_slot(void) {
             else ble_stage = "notifications";
         } else if (ultimate2c_setup_step == 4) {
             ultimate2c_setup_step = 5;
-            if (device_information_service_client_query(le_handle, ble_identity_handler) != ERROR_CODE_SUCCESS) ultimate2c_setup_step = 4;
+            if (query_device_information() != ERROR_CODE_SUCCESS) ultimate2c_setup_step = 4;
         }
     }
     if (ds4_activation_pending && ds4_descriptor_ready && classic_hid_cid &&
@@ -2967,6 +3098,15 @@ static bool forget_device_impl(const uint8_t address[6]) {
 void bb_bt_host_recover_output(void) {
     // Run all Bluetooth operations on its run loop, rather than the USB core.
     recovery_command = true;
+}
+
+bool bb_bt_host_disconnect_controller(uint8_t index, uint32_t id) {
+    uint32_t actual_id = 0;
+    if (!id || !bb_controller_model_get(index, &actual_id, NULL, NULL) || actual_id != id) return false;
+    int slot = bb_controller_slot(index);
+    if (slot < 0 || slot >= BB_MAX_SLOTS) return false;
+    model_disconnect_requests[slot] = id;
+    return true;
 }
 
 bool bb_bt_host_disconnect_current(void) {

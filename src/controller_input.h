@@ -41,6 +41,11 @@ typedef enum {
     BB_CONTROLLER_BRAWLER64_XINPUT
 } bb_controller_kind_t;
 
+// Saved per Bluetooth identity. Never inferred from a shared HID descriptor.
+typedef enum { BB_CONTROLLER_MODEL_AUTO = 0, BB_CONTROLLER_MODEL_BRAWLER64 = 1 } bb_controller_model_t;
+bool bb_controller_model_available(bb_controller_kind_t automatic_kind, uint16_t vendor_id);
+bb_controller_kind_t bb_controller_model_kind(bb_controller_kind_t automatic_kind, uint16_t vendor_id, uint8_t model);
+
 static inline bool bb_controller_is_brawler64(bb_controller_kind_t kind) {
     return kind == BB_CONTROLLER_BRAWLER64_DINPUT || kind == BB_CONTROLLER_BRAWLER64_XINPUT;
 }

@@ -9,6 +9,8 @@ void bb_bt_host_stop_pairing(void);
 void bb_bt_host_forget_all(void);
 bool bb_bt_host_forget_device(const uint8_t address[6]);
 bool bb_bt_host_disconnect_current(void);
+// Queued on the Bluetooth core; numeric ID prevents a reused slot disconnecting another pad.
+bool bb_bt_host_disconnect_controller(uint8_t index, uint32_t id);
 void bb_bt_host_recover_output(void);
 bool bb_bt_host_rumble_test(uint8_t strength, uint16_t duration_ms);
 

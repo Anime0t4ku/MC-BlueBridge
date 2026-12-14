@@ -52,7 +52,7 @@ static void write_text(const char* text) {
 }
 
 static void send_result(const char* id, const char* status, const char* payload) {
-    char out[4096];
+    static char out[8192];
     snprintf(out, sizeof(out), "BB1|%s|%s|%s\n", id && id[0] ? id : "0", status, payload ? payload : "");
     write_text(out);
 }
@@ -83,6 +83,19 @@ static void send_controller_output(const char* id, uint8_t index) {
     char out[192];
     snprintf(out,sizeof(out),"{\"index\":%u,\"id\":%lu,\"mode\":%u,\"name\":\"%s\",\"apply_on_reconnect\":true}",
         index,(unsigned long)controller_id,mode,mode?bb_output_mode_name((bb_output_mode_t)mode):"Default");
+    send_ok(id,out);
+}
+
+static void send_controller_model(const char* id, uint8_t index, bool disconnect_requested) {
+    uint32_t controller_id;
+    uint8_t model;
+    bool available;
+    if (!bb_controller_model_get(index, &controller_id, &model, &available)) {send_err(id,"controller_index");return;}
+    bb_controller_kind_t kind = bb_controller_kind_get(index);
+    bool applied = bb_controller_slot(index) >= 0 && bb_controller_is_brawler64(kind);
+    char out[512];
+    snprintf(out,sizeof(out),"{\"index\":%u,\"id\":%lu,\"model_override\":%u,\"model_override_available\":%s,\"kind\":%u,\"kind_name\":\"%s\",\"brawler64_applied\":%s,\"apply_on_reconnect\":true,\"disconnect_requested\":%s,\"models\":[{\"value\":0,\"name\":\"Automatic\"},{\"value\":1,\"name\":\"Brawler64 NSO Edition\"}]}",
+        index,(unsigned long)controller_id,model,available?"true":"false",(unsigned)kind,bb_controller_kind_name(kind),applied?"true":"false",disconnect_requested?"true":"false");
     send_ok(id,out);
 }
 
@@ -161,17 +174,20 @@ static void send_controllers(const char* id) {
     bb_runtime_state_t runtime;
     bb_config_get(&cfg);
     bb_state_get(&runtime);
-    char out[4096];
+    static char out[6144];
     size_t pos = 0;
     pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "{\"active\":%u,\"connected_index\":%d,\"controllers\":[", bb_selected_controller_index(), runtime.controller_connected ? runtime.controller_index : -1);
-    for (uint8_t i = 0; i < cfg.controller_count && pos + 420 < sizeof(out); ++i) {
+    for (uint8_t i = 0; i < cfg.controller_count && pos + 650 < sizeof(out); ++i) {
         const bb_controller_t* c = &cfg.controllers[i];
         char display[BB_MAX_NAME];
         bb_controller_name_get(i, display, sizeof(display));
-        bb_controller_kind_t kind = bb_controller_identify(c->native_vendor_id, c->native_product_id, c->name);
+        bb_controller_kind_t automatic = bb_controller_identify(c->native_vendor_id, c->native_product_id, c->name);
+        bb_controller_kind_t kind = bb_controller_kind_get(i);
+        bool available = bb_controller_model_available(automatic, c->native_vendor_id);
+        const char* model_name = bb_controller_is_brawler64(kind) ? bb_controller_kind_name(kind) : c->name;
         char bluetooth_id[18];
         format_address(c->bluetooth_address, bluetooth_id);
-        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "%s{\"index\":%u,\"id\":%lu,\"bluetooth_id\":\"%s\",\"name\":\"%s\",\"model_name\":\"%s\",\"custom_name\":\"%s\",\"kind\":%u,\"kind_name\":\"%s\",\"native_vid\":%u,\"native_pid\":%u,\"profiles\":%u,\"active_profile\":%u,\"connected\":%s,\"slot\":%d,\"output_override\":%u}", i ? "," : "", i, (unsigned long)c->id, bluetooth_id, display, c->name, cfg.controller_names[i], (unsigned)kind, bb_controller_kind_name(kind), c->native_vendor_id, c->native_product_id, c->profile_count, c->active_profile, bb_controller_slot(i) >= 0 ? "true" : "false", bb_controller_slot(i), cfg.controller_output_overrides[i]);
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "%s{\"index\":%u,\"id\":%lu,\"bluetooth_id\":\"%s\",\"name\":\"%s\",\"model_name\":\"%s\",\"custom_name\":\"%s\",\"kind\":%u,\"kind_name\":\"%s\",\"native_vid\":%u,\"native_pid\":%u,\"profiles\":%u,\"active_profile\":%u,\"connected\":%s,\"slot\":%d,\"output_override\":%u,\"model_override\":%u,\"model_override_available\":%s,\"automatic_kind\":%u,\"automatic_model_name\":\"%s\"}", i ? "," : "", i, (unsigned long)c->id, bluetooth_id, display, model_name, cfg.controller_names[i], (unsigned)kind, bb_controller_kind_name(kind), c->native_vendor_id, c->native_product_id, c->profile_count, c->active_profile, bb_controller_slot(i) >= 0 ? "true" : "false", bb_controller_slot(i), cfg.controller_output_overrides[i], cfg.controller_model_overrides[i], available ? "true" : "false", (unsigned)automatic, c->name);
     }
     snprintf(out + pos, sizeof(out) - pos, "]}");
     send_ok(id, out);
@@ -188,12 +204,13 @@ static void send_profiles(const char* id) {
     }
     char display[BB_MAX_NAME];
     bb_controller_name_get(controller_index, display, sizeof(display));
-    bb_controller_kind_t kind = bb_controller_identify(controller->native_vendor_id, controller->native_product_id, controller->name);
+    bb_controller_kind_t kind = bb_controller_kind_get(controller_index);
     bb_controller_capabilities_t caps = bb_controller_capabilities(kind, controller->name);
-    if (kind == BB_CONTROLLER_8BITDO && strstr(controller->name, "Pro 2")) {
+    if (kind == BB_CONTROLLER_GENERIC || kind == BB_CONTROLLER_XBOX_WIRELESS ||
+        (kind == BB_CONTROLLER_8BITDO && strstr(controller->name, "Pro 2"))) {
         bb_runtime_state_t runtime;
         bb_state_get(&runtime);
-        if (runtime.controller_connected && runtime.controller_index == controller_index && runtime.button_capabilities) caps.buttons = runtime.button_capabilities & ~(1u << 13);
+        if (runtime.controller_connected && runtime.controller_index == controller_index && runtime.button_capabilities) caps.buttons = runtime.button_capabilities & ((kind == BB_CONTROLLER_8BITDO) ? ~(1u << 13) : 0x03ffffffu);
     }
     char out[2048];
     size_t pos = 0;
@@ -393,7 +410,7 @@ static void handle_command(char* text) {
         send_ok(id,out);return;
     }
     if (!strcmp(cmd, "HELLO")) {
-        char out[BB_LITE ? 1536 : 1024], adapter_name[BB_MAX_NAME], custom_name[BB_MAX_NAME];
+        char out[1536], adapter_name[BB_MAX_NAME], custom_name[BB_MAX_NAME];
         char adapter_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
         bb_adapter_name_get(adapter_name, sizeof(adapter_name));
         bb_adapter_custom_name_get(custom_name, sizeof(custom_name));
@@ -401,9 +418,9 @@ static void handle_command(char* text) {
         char bt_address[18];
         bb_bt_host_local_address(bt_address, sizeof(bt_address));
 #if BB_LITE
-        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"edition\":\"lite\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":false,\"multi_controller_diagnostics\":false,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":false,\"native_xinput_modes\":false,\"output_modes\":true,\"bootsel_output_recovery\":true,\"turbo\":false,\"macros\":false,\"profile_tuning\":false},\"max_connected_controllers\":1,\"max_remembered_controllers\":8,\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
+        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"edition\":\"lite\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":false,\"multi_controller_diagnostics\":false,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"controller_model_override\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":false,\"native_xinput_modes\":false,\"output_modes\":true,\"bootsel_output_recovery\":true,\"turbo\":false,\"macros\":false,\"profile_tuning\":false},\"max_connected_controllers\":1,\"max_remembered_controllers\":8,\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
 #else
-        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":true,\"multi_controller_diagnostics\":true,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":true,\"native_xinput_modes\":true,\"output_modes\":true,\"bootsel_output_recovery\":true},\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
+        snprintf(out, sizeof(out), "{\"protocol\":%d,\"firmware\":\"%s\",\"hardware\":\"%s\",\"config_schema\":%d,\"capabilities\":{\"controller_rename\":true,\"remapped_tester\":true,\"adapter_rename\":true,\"multi_controller_mode\":true,\"multi_controller_diagnostics\":true,\"device_blacklist\":true,\"bluetooth_device_id\":true,\"controller_model_override\":true,\"touch_mouse\":true,\"ds4_gyro\":true,\"ds4_lightbar\":true,\"ds4_right_click\":true,\"bluetooth_address\":true,\"controller_output_override\":true,\"native_xinput_modes\":true,\"output_modes\":true,\"bootsel_output_recovery\":true},\"firmware_id\":\"%s\",\"adapter_id\":\"%s\",\"adapter_name\":\"%s\",\"adapter_custom_name\":\"%s\",\"bt_address\":\"%s\"}", BLUEBRIDGE_PROTOCOL_VERSION, BLUEBRIDGE_VERSION, BLUEBRIDGE_HARDWARE, BB_CONFIG_SCHEMA, BLUEBRIDGE_FIRMWARE_MANIFEST, adapter_id, adapter_name, custom_name, bt_address);
 #endif
         send_ok(id, out);
         return;
@@ -420,7 +437,8 @@ static void handle_command(char* text) {
         return;
     }
     if (!strcmp(cmd, "BT_DIAGNOSTICS")) {
-        char out[1024];
+        // Static storage avoids growing Lite's USB-core command stack.
+        static char out[3072];
         char* value = next_field(&cursor);
         char* end = NULL;
         long slot = value ? strtol(value, &end, 10) : -1;
@@ -703,6 +721,20 @@ static void handle_command(char* text) {
         }
         return;
     }
+    if (!strcmp(cmd, "CONTROLLER_MODEL_GET") || !strcmp(cmd, "CONTROLLER_MODEL_SET")) {
+        uint32_t index, controller_id, model;
+        uint8_t previous_model = 0;
+        bool disconnect_requested = false;
+        if(!parse_unsigned(next_field(&cursor),BB_MAX_CONTROLLERS-1,&index)) {send_err(id,"controller_index");return;}
+        if(!strcmp(cmd,"CONTROLLER_MODEL_SET")) {
+            if(!parse_unsigned(next_field(&cursor),UINT32_MAX,&controller_id) ||
+               !parse_unsigned(next_field(&cursor),BB_CONTROLLER_MODEL_BRAWLER64,&model) || cursor ||
+               !bb_controller_model_get((uint8_t)index,NULL,&previous_model,NULL) ||
+               !bb_controller_model_set((uint8_t)index,controller_id,(uint8_t)model)) {send_err(id,"controller_model");return;}
+            if (previous_model != model) disconnect_requested = bb_bt_host_disconnect_controller((uint8_t)index,controller_id);
+        } else if(cursor) {send_err(id,"controller_model");return;}
+        send_controller_model(id,(uint8_t)index,disconnect_requested);return;
+    }
     if (!strcmp(cmd, "CONTROLLER_OUTPUT_GET") || !strcmp(cmd,"CONTROLLER_OUTPUT_SET")) {
         uint32_t index, controller_id, mode;
         if(!parse_unsigned(next_field(&cursor),BB_MAX_CONTROLLERS-1,&index)) {send_err(id,"controller_index");return;}
@@ -750,7 +782,7 @@ static void handle_command(char* text) {
         char* size = next_field(&cursor);
         char* checksum = next_field(&cursor);
         int schema_value = schema ? atoi(schema) : 0;
-        if (!schema || !size || !checksum || ((schema_value == BB_CONFIG_SCHEMA && (size_t)strtoul(size, NULL, 10) != sizeof(bb_config_t)) || ((schema_value == 8 || schema_value == 9) && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_LEGACY_SIZE) || (schema_value == 10 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V10_SIZE) || (schema_value == 11 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V11_SIZE) || (schema_value == 12 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V12_SIZE) || (schema_value == 15 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V15_SIZE) || (schema_value == 14 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V14_SIZE) || (schema_value == 13 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V13_SIZE) || (schema_value != BB_CONFIG_SCHEMA && schema_value != 15 && schema_value != 14 && schema_value != 13 && schema_value != 8 && schema_value != 9 && schema_value != 10 && schema_value != 11 && schema_value != 12))) {
+        if (!schema || !size || !checksum || ((schema_value == BB_CONFIG_SCHEMA && (size_t)strtoul(size, NULL, 10) != sizeof(bb_config_t)) || ((schema_value == 8 || schema_value == 9) && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_LEGACY_SIZE) || (schema_value == 10 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V10_SIZE) || (schema_value == 11 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V11_SIZE) || (schema_value == 12 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V12_SIZE) || (schema_value == 16 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V16_SIZE) || (schema_value == 15 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V15_SIZE) || (schema_value == 14 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V14_SIZE) || (schema_value == 13 && (size_t)strtoul(size, NULL, 10) != BB_CONFIG_V13_SIZE) || (schema_value != BB_CONFIG_SCHEMA && schema_value != 16 && schema_value != 15 && schema_value != 14 && schema_value != 13 && schema_value != 8 && schema_value != 9 && schema_value != 10 && schema_value != 11 && schema_value != 12))) {
             import_active = false;
             send_err(id, "config_header");
             return;
