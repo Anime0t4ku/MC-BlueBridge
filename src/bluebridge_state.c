@@ -581,6 +581,21 @@ void bb_active_controller_get(bb_controller_t* out, uint8_t* active_index) {
     critical_section_exit(&lock);
 }
 
+bb_controller_kind_t bb_active_controller_kind(void) {
+    /* The RP2040 Bluetooth stack is only 4 KB. Do not copy all eight
+     * profiles (a 1.2 KB controller record) merely to select input labels
+     * and trigger slots. Match bb_active_controller_get's core/selection. */
+    critical_section_enter_blocking(&lock);
+    uint8_t index = boot_multi && !get_core_num() ? input_controller_index_locked() : selected_controller_index_locked();
+    bb_controller_kind_t kind = BB_CONTROLLER_GENERIC;
+    if (index < config_state.controller_count) {
+        const bb_controller_t* controller = &config_state.controllers[index];
+        kind = bb_controller_identify(controller->native_vendor_id, controller->native_product_id, controller->name);
+    }
+    critical_section_exit(&lock);
+    return kind;
+}
+
 uint8_t bb_active_profile_index(void) {
     uint8_t index = 0;
     critical_section_enter_blocking(&lock);

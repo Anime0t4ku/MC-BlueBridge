@@ -6,6 +6,7 @@
 #include "lightbar.h"
 
 #include "bluebridge_features.h"
+#include "controller_input.h"
 #define BLUEBRIDGE_PROTOCOL_VERSION 2
 #define BB_CONFIG_SCHEMA 16
 #define BB_MAX_NAME 32
@@ -218,6 +219,7 @@ void bb_state_get_slot(uint8_t slot, bb_runtime_state_t* out);
 void bb_config_get(bb_config_t* out);
 void bb_active_profile_get(bb_profile_t* out);
 void bb_active_controller_get(bb_controller_t* out, uint8_t* active_index);
+bb_controller_kind_t bb_active_controller_kind(void);
 uint8_t bb_active_profile_index(void);
 uint8_t bb_output_mode_value(void);
 void bb_config_set(const bb_config_t* cfg, bool persist);

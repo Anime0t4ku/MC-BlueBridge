@@ -1,4 +1,5 @@
 #include "controller_driver.h"
+#include "brawler64.h"
 #include "bluebridge_state.h"
 #include "usb_device.h"
 #include "bt_host.h"
@@ -152,6 +153,7 @@ typedef struct {
     bb_input_state_t last_input_state;
     bool have_last_input_state;
     bool pro2_home_pressed;
+    bool brawler64_home_pressed;
     uint8_t eightbitdo_axis_roles[6];
     bool eightbitdo_axis_roles_ready;
     uint32_t switch2_cal_sum[4];
@@ -186,6 +188,7 @@ static bb_driver_context_t driver_slots[BB_MAX_SLOTS] = {
 #define last_input_state (driver_slots[bb_slot_current()].last_input_state)
 #define have_last_input_state (driver_slots[bb_slot_current()].have_last_input_state)
 #define pro2_home_pressed (driver_slots[bb_slot_current()].pro2_home_pressed)
+#define brawler64_home_pressed (driver_slots[bb_slot_current()].brawler64_home_pressed)
 #define eightbitdo_axis_roles (driver_slots[bb_slot_current()].eightbitdo_axis_roles)
 #define eightbitdo_axis_roles_ready (driver_slots[bb_slot_current()].eightbitdo_axis_roles_ready)
 #define switch2_cal_sum (driver_slots[bb_slot_current()].switch2_cal_sum)
@@ -344,7 +347,7 @@ static void analog_hold_arm(uint8_t slot) {
 
 // Returns the D-pad to send; updates the hold state and the DS3 LEDs.
 static uint8_t analog_hold_filter(uint8_t slot, uint32_t buttons, uint8_t dpad) {
-    if (slot >= BB_MAX_SLOTS) return dpad;
+    if (slot >= BB_MAX_SLOTS || bb_controller_is_brawler64(identity.kind)) return dpad;
     analog_hold_t* a = &analog_holds[slot];
     bool both = (buttons & (BTN_L3 | BTN_R3)) == (BTN_L3 | BTN_R3);
     uint32_t now = btstack_run_loop_get_time_ms();
@@ -1769,6 +1772,7 @@ void bb_driver_reset(void) {
     memset(&last_input_state, 0, sizeof(last_input_state));
     have_last_input_state = false;
     pro2_home_pressed = false;
+    brawler64_home_pressed = false;
     memset(eightbitdo_axis_roles, 0, sizeof(eightbitdo_axis_roles));
     eightbitdo_axis_roles_ready = false;
     memset(switch2_cal_sum, 0, sizeof(switch2_cal_sum));
@@ -1784,6 +1788,13 @@ void bb_driver_reset(void) {
 }
 
 void bb_driver_set_identity(const bb_controller_identity_t* value) {
+    if (!value || value->kind != identity.kind || memcmp(value->address, identity.address, sizeof(identity.address))) {
+        brawler64_home_pressed = false;
+        if (value && bb_controller_is_brawler64(value->kind)) {
+            memset(&last_input_state, 0, sizeof(last_input_state));
+            have_last_input_state = false;
+        }
+    }
     bool preserve_battery = value && identity.kind == BB_CONTROLLER_8BITDO && eightbitdo_name_has("arcade stick") &&
         value->kind == BB_CONTROLLER_8BITDO && memcmp(identity.address, value->address, sizeof(identity.address)) == 0;
     if (!preserve_battery) have_early_arcade_battery_report = false;
@@ -1801,9 +1812,10 @@ void bb_driver_set_identity(const bb_controller_identity_t* value) {
         n64_below[i] = n64_above[i] = 2047;
     }
     if (!preserve_battery) bb_state_update_battery(false, 0, 0);
-    bool rumble = identity.kind == BB_CONTROLLER_DUALSENSE || identity.kind == BB_CONTROLLER_DUALSENSE_EDGE || identity.kind == BB_CONTROLLER_DUALSHOCK4 || identity.kind == BB_CONTROLLER_DUALSHOCK3 || identity.kind == BB_CONTROLLER_SWITCH_PRO || identity.kind == BB_CONTROLLER_JOYCON_LEFT || identity.kind == BB_CONTROLLER_JOYCON_RIGHT || identity.kind == BB_CONTROLLER_WII_U_PRO || identity.kind == BB_CONTROLLER_8BITDO;
+    bool rumble = identity.kind == BB_CONTROLLER_BRAWLER64_XINPUT || identity.kind == BB_CONTROLLER_DUALSENSE || identity.kind == BB_CONTROLLER_DUALSENSE_EDGE || identity.kind == BB_CONTROLLER_DUALSHOCK4 || identity.kind == BB_CONTROLLER_DUALSHOCK3 || identity.kind == BB_CONTROLLER_SWITCH_PRO || identity.kind == BB_CONTROLLER_JOYCON_LEFT || identity.kind == BB_CONTROLLER_JOYCON_RIGHT || identity.kind == BB_CONTROLLER_WII_U_PRO || identity.kind == BB_CONTROLLER_8BITDO;
     if (identity.kind == BB_CONTROLLER_8BITDO && (eightbitdo_name_has("arcade stick") || eightbitdo_name_has("m30") || eightbitdo_name_has("micro"))) rumble = false;
     bb_state_set_rumble_supported(rumble);
+    if (bb_controller_is_brawler64(identity.kind)) bb_state_update_button_capabilities(BB_BRAWLER64_BUTTONS);
 }
 
 void bb_driver_set_hid_descriptor(const uint8_t* descriptor, uint16_t length) {
@@ -1837,6 +1849,14 @@ static bool descriptor_has(const uint8_t* descriptor, uint16_t length, const uin
 
 bool bb_driver_refine_identity_from_hid_descriptor(const uint8_t* descriptor, uint16_t length, bb_controller_identity_t* value) {
     if (!descriptor || !value) return false;
+    bb_controller_kind_t brawler = bb_brawler64_identify(value->vendor_id, value->product_id, descriptor, length);
+    if (brawler != BB_CONTROLLER_UNKNOWN) {
+        const char* name = bb_controller_kind_name(brawler);
+        if (value->kind == brawler && !strcmp(value->name, name)) return false;
+        value->kind = brawler;
+        snprintf(value->name, sizeof(value->name), "%s", name);
+        return true;
+    }
     if (value->kind == BB_CONTROLLER_8BITDO &&
         (!strcmp(value->name, "8BitDo Controller") || strstr(value->name, "SN30")) &&
         sn30pro_d_descriptor_matches(descriptor, length)) {
@@ -1871,6 +1891,11 @@ bool bb_driver_refine_identity_from_hid_descriptor(const uint8_t* descriptor, ui
         return true;
     }
     return false;
+}
+
+bool bb_driver_refine_current_identity(bb_controller_identity_t* value) {
+    if (!value || bb_brawler64_identify(value->vendor_id, value->product_id, hid_descriptor, hid_descriptor_len) == BB_CONTROLLER_UNKNOWN) return false;
+    return bb_driver_refine_identity_from_hid_descriptor(hid_descriptor, hid_descriptor_len, value);
 }
 
 bool bb_driver_handle_xbox_ble_report(const uint8_t* report, uint16_t length) {
@@ -1919,6 +1944,14 @@ bool bb_driver_handle_xbox_ble_report(const uint8_t* report, uint16_t length) {
 bool bb_driver_handle_hid_report(const uint8_t* report, uint16_t length) {
     if (!report || !length) return false;
     record_input_report(report, length);
+    if (bb_controller_is_brawler64(identity.kind)) {
+        bb_input_state_t state = {0};
+        if (have_last_input_state) state = last_input_state;
+        if (!bb_brawler64_decode(identity.kind, report, length, &brawler64_home_pressed, &state)) return false;
+        bb_state_update_button_capabilities(BB_BRAWLER64_BUTTONS);
+        submit_state(&state);
+        return true;
+    }
     if (identity.kind == BB_CONTROLLER_8BITDO && eightbitdo_name_has("arcade stick") && length == 2 && report[0] == 4) {
         memcpy(early_arcade_battery_report, report, sizeof(early_arcade_battery_report));
         have_early_arcade_battery_report = true;

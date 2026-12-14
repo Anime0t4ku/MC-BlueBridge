@@ -385,6 +385,11 @@ static void handle_reenumeration(void) {
     bb_state_set_usb_ready(false);
     feedback_reset_all();
     tud_disconnect();
+#if BB_LITE
+    // On RP2040, pull-up toggling leaves the controller and TinyUSB state live.
+    // Restart both on the USB core, outside callbacks and all shared locks.
+    tud_deinit(0);
+#endif
     sleep_ms(120);
     switch_last_send = 0;
     dualsense_last_send = 0;
@@ -402,7 +407,11 @@ static void handle_reenumeration(void) {
 #if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_XBOX360) bb_xbox360_auth_init();
 #endif
+#if BB_LITE
+    tusb_init();
+#else
     tud_connect();
+#endif
 }
 
 void bb_usb_core1(void) {

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "bluebridge_state.h"
 #include "controller_driver.h"
+#include "brawler64.h"
 #include "controller_input.h"
 #include "usb_device.h"
 #include "btstack.h"
@@ -273,6 +274,14 @@ static int free_slot(void) {
         if (c->current_controller_index < 0 && !c->classic_connecting && !c->ble_connecting && !c->classic_hid_cid && c->classic_handle == HCI_CON_HANDLE_INVALID && c->pending_classic_handle == HCI_CON_HANDLE_INVALID && c->le_handle == HCI_CON_HANDLE_INVALID && c->closing_handle == HCI_CON_HANDLE_INVALID) return i;
     }
     return -1;
+}
+/* Keep direct context member access before the per-slot field macros. */
+static unsigned connected_controller_count(void) {
+    unsigned connected = 0;
+    for (unsigned i = 0; i < BB_MAX_SLOTS; ++i) {
+        if (host_slots[i].current_controller_index >= 0) ++connected;
+    }
+    return connected;
 }
 static bool connected_controller_present(void) {
     for (int i = 0; i < BB_MAX_SLOTS; ++i) {
@@ -1002,7 +1011,7 @@ static bool send_wiiu_rumble(uint8_t strength) {
 }
 
 static bool xbox_ble_connected(void) {
-    return le_handle != HCI_CON_HANDLE_INVALID && hids_cid && (current_identity.kind == BB_CONTROLLER_XBOX_WIRELESS || current_identity.kind == BB_CONTROLLER_XBOX_SERIES || current_identity.kind == BB_CONTROLLER_XBOX_ONE);
+    return le_handle != HCI_CON_HANDLE_INVALID && hids_cid && (current_identity.kind == BB_CONTROLLER_XBOX_WIRELESS || current_identity.kind == BB_CONTROLLER_XBOX_SERIES || current_identity.kind == BB_CONTROLLER_XBOX_ONE || current_identity.kind == BB_CONTROLLER_BRAWLER64_XINPUT);
 }
 
 static bool send_xbox_ble_rumble(uint8_t strength) {
@@ -1028,8 +1037,44 @@ static bool send_xbox_ble_rumble(uint8_t strength) {
     return false;
 }
 
+static bool brawler64_classic_rumble_connected(void) {
+    return classic_hid_cid && current_identity.kind == BB_CONTROLLER_BRAWLER64_XINPUT;
+}
+
+static bool send_brawler64_rumble(uint8_t strength) {
+    bool classic = brawler64_classic_rumble_connected();
+    xbox_rumble_retry = false;
+    if (!classic && !xbox_ble_connected()) return false;
+    if (!classic && xbox_rumble_write_pending) {
+        xbox_rumble_retry = true;
+        return false;
+    }
+    /* Match Chromium's Xbox HID report used by browser rumble tests:
+     * report 3, enable 0x0f, 0..255 motor magnitudes, duration 0xff,
+     * delay 0 and loop count 1. A stop keeps the same header/timing and
+     * zeroes the magnitudes. The service timer sends that stop explicitly. */
+    memset(xbox_rumble_payload, 0, sizeof(xbox_rumble_payload));
+    xbox_rumble_payload[0] = 0x0f;
+    xbox_rumble_payload[3] = strength;
+    xbox_rumble_payload[4] = strength;
+    xbox_rumble_payload[5] = 0xff;
+    xbox_rumble_payload[7] = 1;
+    uint8_t status = classic ?
+        send_classic_report(classic_hid_cid, 3, xbox_rumble_payload, sizeof(xbox_rumble_payload)) :
+        hids_host_send_write_report(hids_cid, 3, HID_REPORT_TYPE_OUTPUT, xbox_rumble_payload, sizeof(xbox_rumble_payload));
+    if (status == ERROR_CODE_SUCCESS) {
+        if (!classic) xbox_rumble_write_pending = true;
+        return true;
+    }
+    xbox_rumble_retry = status == ERROR_CODE_COMMAND_DISALLOWED || (!classic && status == GATT_CLIENT_IN_WRONG_STATE);
+    if (status == ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE) bb_state_set_rumble_supported(false);
+    return false;
+}
+
 static bool send_current_rumble(uint8_t strength,bool stop) {
     switch (current_identity.kind) {
+        case BB_CONTROLLER_BRAWLER64_XINPUT:
+            return send_brawler64_rumble(strength);
         case BB_CONTROLLER_XBOX_SERIES:
         case BB_CONTROLLER_XBOX_WIRELESS:
         case BB_CONTROLLER_XBOX_ONE:
@@ -1074,7 +1119,7 @@ static void service_rumble(void) {
             rumble_active_strength = strength;
             rumble_stop_at = now + duration;
             rumble_refresh_at = now + 80u;
-        } else if ((xbox_ble_connected() && xbox_rumble_retry) || (eightbitdo64_ble_connected() && eightbitdo64_rumble_retry) ||
+        } else if (((xbox_ble_connected() || brawler64_classic_rumble_connected()) && xbox_rumble_retry) || (eightbitdo64_ble_connected() && eightbitdo64_rumble_retry) ||
                    (current_identity.kind == BB_CONTROLLER_DUALSHOCK3 && ds3_rumble_retry) ||
                    (current_identity.kind == BB_CONTROLLER_DUALSHOCK4 && host_slots[bb_slot_current()].ds4_rumble_retry)) {
             rumble_request_pending = true;
@@ -1087,7 +1132,7 @@ static void service_rumble(void) {
     }
     if (rumble_active && (int32_t)(now - rumble_stop_at) >= 0) {
         bool stopped = send_current_rumble(0,true);
-        if (!stopped && ((xbox_ble_connected() && xbox_rumble_retry) || (eightbitdo64_ble_connected() && eightbitdo64_rumble_retry) ||
+        if (!stopped && (((xbox_ble_connected() || brawler64_classic_rumble_connected()) && xbox_rumble_retry) || (eightbitdo64_ble_connected() && eightbitdo64_rumble_retry) ||
                          (current_identity.kind == BB_CONTROLLER_DUALSHOCK3 && ds3_rumble_retry) ||
                    (current_identity.kind == BB_CONTROLLER_DUALSHOCK4 && host_slots[bb_slot_current()].ds4_rumble_retry))) return;
         rumble_active = false;
@@ -1265,6 +1310,7 @@ static void refresh_classic_identity(const char* name, uint16_t vid, uint16_t pi
     bb_controller_kind_t kind = bb_controller_identify(updated.vendor_id, updated.product_id, resolved);
     if (kind != BB_CONTROLLER_GENERIC) updated.kind = kind;
     bb_controller_display_name(updated.kind, resolved, updated.name, sizeof(updated.name));
+    bb_driver_refine_current_identity(&updated);
     if (memcmp(&updated, &current_identity, sizeof(updated)) == 0) return;
     current_identity = updated;
     bb_driver_set_identity(&current_identity);
@@ -1793,6 +1839,16 @@ static void hids_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pa
             const uint8_t* descriptor = hids_host_descriptor_storage_get_descriptor_data(hids_cid, service);
             uint16_t descriptor_len = hids_host_descriptor_storage_get_descriptor_len(hids_cid, service);
             bb_driver_set_hid_descriptor(descriptor, descriptor_len);
+            bb_controller_identity_t refined = current_identity;
+            if (bb_brawler64_identify(refined.vendor_id, refined.product_id, descriptor, descriptor_len) != BB_CONTROLLER_UNKNOWN &&
+                bb_driver_refine_identity_from_hid_descriptor(descriptor, descriptor_len, &refined)) {
+                current_identity = refined;
+                bb_driver_set_identity(&current_identity);
+                if (current_controller_index >= 0) {
+                    bb_controller_update_identity((uint8_t)current_controller_index, refined.vendor_id, refined.product_id, refined.name);
+                    bb_state_set_controller(true, current_controller_index, refined.name);
+                }
+            }
             if (!eightbitdo_ble_rumble && current_identity.kind == BB_CONTROLLER_8BITDO && descriptor && descriptor_len &&
                 btstack_hid_get_report_size_for_id(5, HID_REPORT_TYPE_OUTPUT, descriptor, descriptor_len) == 4) {
                 eightbitdo_ble_rumble = true;
@@ -2827,7 +2883,14 @@ void bb_bt_host_init(void) {
     btstack_run_loop_add_timer(&usb_watch_timer);
 }
 
-bool bb_bt_host_pairing_available(void) { return free_slot() >= 0; }
+bool bb_bt_host_pairing_available(void) {
+    if (recovery_waiting()) return false;
+    /* A pending connection or closing handle reserves a transport slot but is
+     * not a connected controller. Accept a new pairing request during cleanup;
+     * start_scans/free_slot still defer discovery until that slot is usable. */
+    unsigned limit = bb_multi_mode() ? BB_MAX_SLOTS : 1;
+    return connected_controller_count() < limit;
+}
 void bb_bt_host_start_pairing(void) { pairing_command = 1; }
 void bb_bt_host_stop_pairing(void) { pairing_command = 2; }
 void bb_bt_host_forget_all(void) { forget_all_command = true; }
@@ -2843,7 +2906,7 @@ bool bb_bt_host_forget_device(const uint8_t address[6]) {
 }
 
 static void start_pairing_impl(void) {
-    if (free_slot() < 0) return;
+    if (!bb_bt_host_pairing_available()) return;
     reset_classic_name_candidates();
     pairing = true;
     bb_state_set_pairing(true);

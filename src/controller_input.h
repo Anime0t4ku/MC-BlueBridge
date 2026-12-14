@@ -36,8 +36,14 @@ typedef enum {
     BB_CONTROLLER_NSO_GENESIS,
     BB_CONTROLLER_NSO_GAMECUBE,
     BB_CONTROLLER_SWITCH2_PRO,
-    BB_CONTROLLER_XBOX_WIRELESS
+    BB_CONTROLLER_XBOX_WIRELESS,
+    BB_CONTROLLER_BRAWLER64_DINPUT,
+    BB_CONTROLLER_BRAWLER64_XINPUT
 } bb_controller_kind_t;
+
+static inline bool bb_controller_is_brawler64(bb_controller_kind_t kind) {
+    return kind == BB_CONTROLLER_BRAWLER64_DINPUT || kind == BB_CONTROLLER_BRAWLER64_XINPUT;
+}
 
 typedef struct {
     int16_t x;
