@@ -1156,8 +1156,9 @@ static bool parse_ds3_bt(const uint8_t* p, uint16_t len) {
     s.y = dualsense_axis(p[7]);
     s.rx = dualsense_axis(p[8]);
     s.ry = dualsense_axis(p[9]);
-    s.lt = (s.buttons & (1u << 6)) ? 255 : 0;
-    s.rt = (s.buttons & (1u << 7)) ? 255 : 0;
+    // L2/R2 pressure (bytes 18/19, as in the DS3 USB report); digital only if the report is short.
+    s.lt = len >= 20 ? p[18] : ((s.buttons & (1u << 6)) ? 255 : 0);
+    s.rt = len >= 20 ? p[19] : ((s.buttons & (1u << 7)) ? 255 : 0);
     bb_state_update_button_capabilities(0x00001fffu);
     submit_state(&s);
     return true;
