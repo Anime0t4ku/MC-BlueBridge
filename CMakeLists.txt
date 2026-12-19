@@ -86,6 +86,7 @@ add_executable(mc_bluebridge
   src/config_store.c
   src/led_status.c
   src/bootsel_button.c
+  src/ble_mgmt.c
 )
 
 if(BLUEBRIDGE_LITE)

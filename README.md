@@ -24,10 +24,11 @@ MC BlueBridge is free and open source.
 - Rumble where supported
 - Controller blocking and management
 - Configuration export and import
+- Management over USB or, with no controller connected, Bluetooth LE
 - Built-in diagnostics
 - Persistent settings stored directly on the adapter
 
-BlueBridge does **not use Wi-Fi on the Pico**. Bluetooth is dedicated to controllers, while management is handled over USB or, when connected to MiSTer, through the Companion Remote daemon.
+BlueBridge does **not use Wi-Fi on the Pico**. Management is handled over USB, through the Companion Remote daemon when connected to MiSTer, or over Bluetooth LE while no controller is connected.
 
 ## Requirements
 
@@ -87,6 +88,16 @@ The website communicates directly with the adapter through the browser and can b
 It can manage controllers, profiles and adapter settings, but it **does not install or update BlueBridge firmware**.
 
 Firmware updates should be performed using MiSTer Companion or by manually flashing a UF2 file.
+
+### Bluetooth management
+
+BlueBridge can also be managed over Bluetooth LE, for example from a phone, with the same commands as the USB serial port.
+
+- The adapter is visible only while **no controller is connected** and pairing is off, so management never shares the radio with a controller in use.
+- The management link closes as soon as a controller connects. Pairing can be started over Bluetooth; the link closes when the controller pairs.
+- Any Web Bluetooth browser can connect: Chrome on Android, Chrome or Edge on a computer, or a Web Bluetooth browser such as Bluefy on iPhone.
+
+The GATT service is `7b1e0001-4f5c-4b8e-9d2a-8c3e5b6a1f00`: write commands to `7b1e0002-4f5c-4b8e-9d2a-8c3e5b6a1f00` and receive responses as notifications on `7b1e0003-4f5c-4b8e-9d2a-8c3e5b6a1f00`, one `BB1|...` line each, exactly as over USB.
 
 ## Pairing controllers
 

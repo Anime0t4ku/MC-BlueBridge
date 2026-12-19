@@ -7,6 +7,7 @@
 #include "controller_input.h"
 #include "controller_driver.h"
 #include "bt_host.h"
+#include "ble_mgmt.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
@@ -30,9 +31,30 @@ static uint32_t import_schema;
 static uint32_t import_checksum;
 static bool import_active;
 static bb_config_t export_cfg;
+// Set while running a command received over Bluetooth (ble_mgmt.c): the answer goes back there.
+static bool reply_over_ble;
+static char ble_line[BB_CDC_LINE_MAX];
 
 static void write_text(const char* text) {
     size_t len = strlen(text);
+    if (reply_over_ble) {
+        // Same pacing as the serial port below: keep USB serviced while the phone catches up.
+        size_t sent = 0;
+        uint32_t waits = 0;
+        while (sent < len && bb_ble_mgmt_link_up() && waits < 15000) {
+            size_t n = bb_ble_mgmt_write_some(text + sent, len - sent);
+            if (n) {
+                sent += n;
+                waits = 0;
+            } else {
+                tud_task();
+                bb_usb_service_pending();
+                sleep_us(200);
+                waits++;
+            }
+        }
+        return;
+    }
     size_t off = 0;
     uint32_t idle = 0;
     while (off < len && idle < 2000) {
@@ -408,6 +430,12 @@ static void handle_command(char* text) {
         bb_touch_mouse_set(value[0]=='1');
         char out[80];snprintf(out,sizeof(out),"{\"restart_required\":%s}",bb_touch_mouse_get()!=bb_touch_mouse_current()?"true":"false");
         send_ok(id,out);return;
+    }
+    if (!strcmp(cmd, "BLE_DIAG")) {
+        char out[1024];
+        bb_ble_mgmt_diagnostics(out, sizeof(out));
+        send_ok(id, out);
+        return;
     }
     if (!strcmp(cmd, "HELLO")) {
         char out[1536], adapter_name[BB_MAX_NAME], custom_name[BB_MAX_NAME];
@@ -862,5 +890,11 @@ void bb_cdc_poll(void) {
         } else {
             used = 0;
         }
+    }
+    if (bb_ble_mgmt_take_command(ble_line, sizeof(ble_line))) {
+        reply_over_ble = true;
+        handle_command(ble_line);
+        reply_over_ble = false;
+        bb_usb_service_pending();
     }
 }
