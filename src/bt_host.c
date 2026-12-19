@@ -7,6 +7,7 @@
 #include "brawler64.h"
 #include "controller_input.h"
 #include "usb_device.h"
+#include "ble_mgmt.h"
 #include "btstack.h"
 #include "btstack_version.h"
 #include "ble/gatt-service/hids_host.h"
@@ -2443,6 +2444,8 @@ static void hci_handler_impl(uint8_t packet_type, uint16_t channel, uint8_t* pac
 static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
     uint8_t previous = bb_slot_current();
     if (packet_type == HCI_EVENT_PACKET && size >= 2 && packet[0] == GAP_EVENT_INQUIRY_COMPLETE) classic_inquiry_active = false;
+    // The phone's management link is not a controller.
+    if (packet_type == HCI_EVENT_PACKET && bb_ble_mgmt_hci_event(packet, size)) return;
     int slot = bb_multi_transport_mode() ? (route_hci(packet, size)) : 0;
     if (slot < 0) return;
     bb_slot_enter((uint8_t)slot);
@@ -2930,19 +2933,20 @@ static void usb_watch_handler(btstack_timer_source_t* timer) {
     }
     if ((pairing || bb_multi_transport_mode()) && !connection_in_progress() && free_slot() >= 0 && controller_transport_ready()) start_scans();
     bb_slot_enter(previous);
+    bb_ble_mgmt_service(connected_controller_present(), pairing);
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
 }
 
 static uint16_t host_att_read(hci_con_handle_t handle, uint16_t attribute, uint16_t offset, uint8_t* buffer, uint16_t size) {
-    (void)handle;
+    if (bb_ble_mgmt_owns_attribute(attribute)) return bb_ble_mgmt_att_read(handle, attribute, offset, buffer, size);
     if (attribute != host_service_changed_ccc_handle) return 0;
     uint8_t value[2] = {(uint8_t)host_service_changed_ccc, (uint8_t)(host_service_changed_ccc >> 8)};
     return att_read_callback_handle_blob(value, sizeof(value), offset, buffer, size);
 }
 
 static int host_att_write(hci_con_handle_t handle, uint16_t attribute, uint16_t transaction, uint16_t offset, uint8_t* buffer, uint16_t size) {
-    (void)handle;
+    if (bb_ble_mgmt_owns_attribute(attribute)) return bb_ble_mgmt_att_write(handle, attribute, transaction, offset, buffer, size);
     if (attribute != host_service_changed_ccc_handle) return ATT_ERROR_WRITE_NOT_PERMITTED;
     if (transaction != ATT_TRANSACTION_MODE_NONE) return ATT_ERROR_REQUEST_NOT_SUPPORTED;
     if (offset) return ATT_ERROR_INVALID_OFFSET;
@@ -2962,6 +2966,7 @@ static void setup_host_att_server(void) {
     uint16_t value_handle = att_db_util_add_characteristic_uuid16(0x2a05, ATT_PROPERTY_INDICATE, ATT_SECURITY_NONE, ATT_SECURITY_NONE, host_service_changed_range, sizeof(host_service_changed_range));
     host_service_changed_ccc_handle = value_handle + 1;
     host_service_changed_ccc = 0;
+    bb_ble_mgmt_add_service();
     att_server_init(att_db_util_get_address(), host_att_read, host_att_write);
 }
 
