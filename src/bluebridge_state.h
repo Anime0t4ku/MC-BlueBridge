@@ -34,7 +34,8 @@ typedef enum {
     BB_OUTPUT_SWITCH = 4,
     BB_OUTPUT_XBOX360 = 5,
     BB_OUTPUT_DUALSENSE = 6,
-    BB_OUTPUT_X360 = 7
+    BB_OUTPUT_X360 = 7,
+    BB_OUTPUT_PS3 = 8
 } bb_output_mode_t;
 
 bool bb_touch_mouse_get(void);

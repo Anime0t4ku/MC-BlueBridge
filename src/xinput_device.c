@@ -170,8 +170,7 @@ static const usbd_class_driver_t driver = {
     .sof = NULL
 };
 
-const usbd_class_driver_t* usbd_app_driver_get_cb(uint8_t* count) {
-    *count = 1;
+const usbd_class_driver_t* bb_xinput_class_driver(void) {
     return &driver;
 }
 
