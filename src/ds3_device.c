@@ -112,11 +112,10 @@ void bb_ds3_build_input(const bb_gamepad_report_t* r, uint8_t out[BB_DS3_INPUT_S
     out[DS3_IN_PLUGGED] = 0x02;               // plugged in
     out[DS3_IN_POWER] = 0x05;                 // battery full
     out[DS3_IN_RUMBLE] = 0x10;                // wired, rumble available
-    // Motion sensors at rest: accelerometer X, Y, Z and gyroscope Z (big-endian).
-    for (unsigned i = 0; i < 4; ++i) {
-        out[DS3_IN_MOTION + 2 * i] = 0x01;
-        out[DS3_IN_MOTION + 2 * i + 1] = 0xff;
-    }
+    // Controller lying level and still: accelerometer X and Y at zero, Z at 1 g
+    // (matching calibration page 0xA0), gyroscope at rest. Big-endian.
+    static const uint8_t motion_at_rest[8] = {0x01, 0xfc, 0x01, 0xf7, 0x01, 0x8c, 0x01, 0xff};
+    memcpy(&out[DS3_IN_MOTION], motion_at_rest, sizeof(motion_at_rest));
 
     last_input[0] = BB_DS3_REPORT_ID_INPUT;
     memcpy(&last_input[1], out, BB_DS3_INPUT_SIZE);
