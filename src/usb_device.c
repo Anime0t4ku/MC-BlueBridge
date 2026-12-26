@@ -2,6 +2,7 @@
 #include "usb_descriptors.h"
 #include "xinput_device.h"
 #include "dualsense_device.h"
+#include "ds3_device.h"
 #include "xbox360_auth.h"
 #include "hid_feedback.h"
 #include "cdc_protocol.h"
@@ -68,6 +69,7 @@ static volatile bool reenumerate;
 static volatile bool usb_mounted;
 static uint32_t switch_last_send;
 static uint32_t dualsense_last_send;
+static uint32_t ds3_last_send;
 
 static bb_mouse_queue_t mouse_queue;
 static uint32_t mouse_sample_at;
@@ -291,6 +293,10 @@ static void send_pending(void) {
         // A real DualSense streams input reports continuously.
         report = latest_slots[report_slot];
         send = true;
+    } else if (mode == BB_OUTPUT_PS3 && (uint32_t)(to_ms_since_boot(get_absolute_time()) - ds3_last_send) >= 4u) {
+        // A real DualShock 3 streams input reports continuously too.
+        report = latest_slots[report_slot];
+        send = true;
     } else if (mode == BB_OUTPUT_SWITCH && (uint32_t)(to_ms_since_boot(get_absolute_time()) - switch_last_send) >= 15u) {
         report = latest_slots[report_slot];
         send = true;
@@ -310,6 +316,12 @@ static void send_pending(void) {
         bb_ds5_build_input(&report, body);
         ok = tud_hid_n_report(usb_slot, 0x01, body, sizeof(body));
         if (ok) dualsense_last_send = to_ms_since_boot(get_absolute_time());
+    }
+    else if (mode == BB_OUTPUT_PS3) {
+        uint8_t body[BB_DS3_INPUT_SIZE];
+        bb_ds3_build_input(&report, body);
+        ok = tud_hid_n_report(usb_slot, 0x01, body, sizeof(body));
+        if (ok) ds3_last_send = to_ms_since_boot(get_absolute_time());
     }
     else if (mode == BB_OUTPUT_SWITCH) {
         ok = send_switch_state(&report);
@@ -393,6 +405,7 @@ static void handle_reenumeration(void) {
     sleep_ms(120);
     switch_last_send = 0;
     dualsense_last_send = 0;
+    ds3_last_send = 0;
     critical_section_enter_blocking(&usb_lock);
     for(uint8_t i=0;i<BB_MAX_SLOTS;++i) {
         usb_queues[i].head=0;usb_queues[i].count=1;
@@ -403,6 +416,7 @@ static void handle_reenumeration(void) {
     critical_section_exit(&usb_lock);
 #if !BB_LITE
     bb_ds5_reset();
+    bb_ds3_reset();
 #endif
 #if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_XBOX360) bb_xbox360_auth_init();
@@ -420,6 +434,7 @@ void bb_usb_core1(void) {
     usb_lock_ready = true;
 #if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_XBOX360) bb_xbox360_auth_init();
+    bb_ds3_reset();
 #endif
     tusb_init();
     while (true) {
@@ -435,6 +450,7 @@ void bb_usb_core1(void) {
 #endif
 #if !BB_LITE
         if (bb_output_mode() == BB_OUTPUT_DUALSENSE) bb_ds5_task();
+        if (bb_output_mode() == BB_OUTPUT_PS3) bb_ds3_task();
 #endif
         bb_usb_service_pending();
         bb_cdc_poll();
@@ -486,6 +502,8 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         if (instance != 0 || report_type != HID_REPORT_TYPE_FEATURE) return 0;
         return bb_ds5_get_feature(report_id, buffer, reqlen);
     }
+    // Known PS3 requests are answered by the DS3 class driver (ds3_device.c).
+    if (bb_output_mode() == BB_OUTPUT_PS3 && !bb_multi_mode()) return 0;
 #endif
     if (instance >= (bb_multi_mode() ? BB_MAX_SLOTS : 1) || bb_output_mode() != BB_OUTPUT_MISTER) return 0;
     bb_feedback_select(instance);
@@ -499,6 +517,10 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
         // the first byte) or through SET_REPORT (ID already removed).
         if (instance == 0 && (report_type == HID_REPORT_TYPE_OUTPUT || report_type == HID_REPORT_TYPE_INVALID))
             bb_ds5_handle_output(report_id, buffer, bufsize);
+        return;
+    }
+    if (bb_output_mode() == BB_OUTPUT_PS3 && !bb_multi_mode()) {
+        if (instance == 0) bb_ds3_set_report(report_id, report_type, buffer, bufsize);
         return;
     }
 #endif
@@ -526,6 +548,15 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
         request->bRequest != 0x20 || request->wIndex != 4 || request->wValue != 0) return false;
     if (stage != CONTROL_STAGE_SETUP) return true;
     return tud_control_xfer(rhport, request, (void*)compatible_id, sizeof(compatible_id));
+}
+
+// Application class drivers, consulted before TinyUSB's built-in drivers.
+const usbd_class_driver_t* usbd_app_driver_get_cb(uint8_t* count) {
+    static usbd_class_driver_t drivers[2];
+    drivers[0] = *bb_xinput_class_driver();
+    drivers[1] = *bb_ds3_class_driver();
+    *count = 2;
+    return drivers;
 }
 
 #endif

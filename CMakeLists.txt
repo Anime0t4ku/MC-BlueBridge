@@ -97,6 +97,7 @@ else()
   target_sources(mc_bluebridge PRIVATE
   src/xinput_device.c
   src/dualsense_device.c
+  src/ds3_device.c
   src/xbox360_auth.c
   ${LIBXSM3_SOURCE_DIR}/xsm3.c
   ${LIBXSM3_SOURCE_DIR}/usbdsec.c

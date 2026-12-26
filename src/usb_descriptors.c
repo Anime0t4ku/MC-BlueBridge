@@ -2,6 +2,7 @@
 #include "bluebridge_state.h"
 #include "xbox360_auth.h"
 #include "dualsense_descriptors.h"
+#include "ds3_descriptors.h"
 #include "pico/unique_id.h"
 #include <string.h>
 
@@ -62,6 +63,14 @@ uint8_t const* tud_descriptor_device_cb(void) {
         device_desc.idVendor = BB_DS5_VID;
         device_desc.idProduct = BB_DS5_PID;
         device_desc.bcdDevice = BB_DS5_BCD;
+    } else if (mode == BB_OUTPUT_PS3) {
+        // A single HID interface, like a genuine DualShock 3.
+        device_desc.bDeviceClass = 0;
+        device_desc.bDeviceSubClass = 0;
+        device_desc.bDeviceProtocol = 0;
+        device_desc.idVendor = BB_DS3_VID;
+        device_desc.idProduct = BB_DS3_PID;
+        device_desc.bcdDevice = BB_DS3_BCD;
     } else if (mode == BB_OUTPUT_SWITCH) {
         device_desc.idVendor = 0x0F0D;
         device_desc.idProduct = 0x0092;
@@ -199,6 +208,15 @@ static const uint8_t dualsense_config_desc[] = {
     TUD_CDC_DESCRIPTOR(1, 4, 0x83, 8, 0x04, 0x84, 64)
 };
 
+// DualShock 3 layout: the HID interface (interrupt IN and OUT, 64 bytes, 1 ms)
+// only, byte-identical to a genuine controller. The PS3 did not work with an
+// additional CDC management interface.
+#define DS3_CONFIG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN)
+static const uint8_t ds3_config_desc[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, DS3_CONFIG_LEN, 0, 500),
+    TUD_HID_INOUT_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof(bb_ds3_report_descriptor), 0x02, 0x81, 64, 1)
+};
+
 #endif
 
 uint8_t const* tud_descriptor_configuration_cb(uint8_t index) {
@@ -213,6 +231,7 @@ uint8_t const* tud_descriptor_configuration_cb(uint8_t index) {
     if (mode == BB_OUTPUT_XINPUT || mode == BB_OUTPUT_X360) return xinput_config_desc;
     if (mode == BB_OUTPUT_XBOX360) return xbox360_config_desc;
     if (mode == BB_OUTPUT_DUALSENSE) return dualsense_config_desc;
+    if (mode == BB_OUTPUT_PS3) return ds3_config_desc;
     if (mode == BB_OUTPUT_SWITCH) return switch_config_desc;
     return hid_config_desc;
 #endif
@@ -223,6 +242,7 @@ uint8_t const* tud_hid_descriptor_report_cb(uint8_t instance) {
 #if !BB_LITE
     if (bb_output_mode() == BB_OUTPUT_SWITCH) return switch_report_desc;
     if (bb_output_mode() == BB_OUTPUT_DUALSENSE) return bb_ds5_report_descriptor;
+    if (bb_output_mode() == BB_OUTPUT_PS3) return bb_ds3_report_descriptor;
 #endif
     if (bb_output_mode() == BB_OUTPUT_MISTER) {
         memcpy(mister_report_desc, gamepad_report_desc, sizeof(gamepad_report_desc) - 1);
@@ -246,11 +266,13 @@ static const char* string_for_index(uint8_t index) {
     switch (index) {
         case 1:
             if (mode == BB_OUTPUT_DUALSENSE) return "Sony Interactive Entertainment";
+            if (mode == BB_OUTPUT_PS3) return "Sony";
             if (mode == BB_OUTPUT_X360) return "Microsoft";
             return mode == BB_OUTPUT_XBOX360 ? "\xC2\xA9Microsoft Corporation" : "MC BlueBridge";
         case 2:
             if (mode == BB_OUTPUT_XBOX360 || mode == BB_OUTPUT_X360) return "Xbox 360 Controller";
             if (mode == BB_OUTPUT_DUALSENSE) return "DualSense Wireless Controller";
+            if (mode == BB_OUTPUT_PS3) return "PLAYSTATION(R)3 Controller";
             bb_adapter_name_get(adapter_product_name, sizeof(adapter_product_name));
             return adapter_product_name;
         case 3:

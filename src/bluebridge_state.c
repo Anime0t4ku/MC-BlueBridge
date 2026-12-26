@@ -1328,6 +1328,7 @@ const char* bb_output_mode_name(bb_output_mode_t mode) {
         case BB_OUTPUT_SWITCH: return "Nintendo Switch";
         case BB_OUTPUT_XBOX360: return "Xbox 360 (Console)";
         case BB_OUTPUT_DUALSENSE: return "DualSense";
+        case BB_OUTPUT_PS3: return "PS3 (DualShock 3)";
         default: return "MiSTer";
     }
 }

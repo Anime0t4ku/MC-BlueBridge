@@ -777,7 +777,7 @@ static void handle_command(char* text) {
         char out[1536];
         size_t pos=(size_t)snprintf(out,sizeof(out),"{\"modes\":[");
         for(uint8_t mode=BB_OUTPUT_MISTER;mode<=BB_OUTPUT_LAST;++mode) {
-            bool limited=mode==BB_OUTPUT_X360||mode==BB_OUTPUT_XBOX360;
+            bool limited=mode==BB_OUTPUT_X360||mode==BB_OUTPUT_XBOX360||mode==BB_OUTPUT_PS3;
             pos+=(size_t)snprintf(out+pos,sizeof(out)-pos,"%s{\"mode\":%u,\"name\":\"%s\",\"usb_management_may_be_unavailable\":%s}",
                 mode>BB_OUTPUT_MISTER?",":"",mode,bb_output_mode_name((bb_output_mode_t)mode),limited?"true":"false");
         }
