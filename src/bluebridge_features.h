@@ -4,7 +4,7 @@
 #define BB_LITE 0
 #endif
 
-#define BLUEBRIDGE_VERSION_BASE "2.2.0"
+#define BLUEBRIDGE_VERSION_BASE "2.3.0"
 // Temporary Lite label: increment for each beta, or set to "" for release.
 #define BLUEBRIDGE_LITE_BETA_SUFFIX ""
 
